@@ -1,13 +1,13 @@
 """Multi-source Recording Group entry point (single tray icon + PyQt6 status window + source singletons).
 
-Manages multiple independent recording sources (e.g. `ddagrab` desktop capture and
-`debut` DirectShow webcam A/V) inside one process and prevents standalone instances
-for any monitored source from launching concurrently.
+Manages multiple independent recording sources (e.g. `ddagrab` desktop capture,
+`debut` DirectShow webcam A/V, and `interaction` UI events) inside one process and
+prevents standalone instances for any monitored source from launching concurrently.
 
 Usage:
     uv run recording-group
     uv run recording-group --config config_group_debut_ddagrab.yaml
-    uv run recording-group --sources config_ddagrab_desktop.yaml config_webcam_debut.yaml
+    uv run recording-group --sources config_ddagrab_desktop.yaml config_webcam_debut.yaml config_interaction.yaml
     uv run recording-group --no-window --hide-console
 """
 from __future__ import annotations

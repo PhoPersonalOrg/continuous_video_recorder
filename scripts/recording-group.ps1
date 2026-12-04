@@ -1,6 +1,8 @@
+# Desktop (DDAGrab) + Debut Webcam + Interaction Events
+# Config: config_group_debut_ddagrab.yaml
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location (Join-Path $scriptDir "..")
-uv run recording-group $args
+uv run recording-group --config config_group_debut_ddagrab.yaml $args
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host ""

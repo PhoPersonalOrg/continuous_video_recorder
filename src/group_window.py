@@ -357,8 +357,9 @@ class RecordingGroupWindow(QMainWindow):
         self._quit_signal.connect(self._on_quit_signal)
 
         self.setWindowTitle(f"{manager.group_name} — Continuous Video Recorder")
-        self.setMinimumSize(820, 480)
-        self.resize(900, 560)
+        # Wide enough for title + toolbar / per-source action rows with 3+ sources.
+        self.setMinimumSize(1100, 640)
+        self.resize(1280, 760)
 
         try:
             tray_cfg = TrayConfig.from_app_config(manager.group_config)
@@ -386,22 +387,27 @@ class RecordingGroupWindow(QMainWindow):
         outer.setContentsMargins(14, 12, 14, 10)
         outer.setSpacing(10)
 
-        # Top header + global toolbar
-        top_bar = QHBoxLayout()
-        top_bar.setSpacing(10)
+        # Title row (kept separate so the group name is never crushed by toolbar buttons)
+        title_bar = QHBoxLayout()
+        title_bar.setSpacing(10)
 
         header_font = QFont()
         header_font.setPointSize(13)
         header_font.setBold(True)
         self.group_title_label = QLabel(manager.group_name)
         self.group_title_label.setFont(header_font)
-        top_bar.addWidget(self.group_title_label)
+        self.group_title_label.setWordWrap(False)
+        title_bar.addWidget(self.group_title_label)
 
         self.aggregate_badge = QLabel("0/0 Recording")
         self.aggregate_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        top_bar.addWidget(self.aggregate_badge)
+        title_bar.addWidget(self.aggregate_badge)
+        title_bar.addStretch(1)
+        outer.addLayout(title_bar)
 
-        top_bar.addStretch(1)
+        # Global toolbar on its own row
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(8)
 
         self.split_all_btn = QPushButton("Split All (S)")
         self.split_all_btn.clicked.connect(self.trigger_split_all)
@@ -422,6 +428,8 @@ class RecordingGroupWindow(QMainWindow):
         self.hide_win_btn = QPushButton("Hide to Tray (Esc)")
         self.hide_win_btn.clicked.connect(self.hide)
         top_bar.addWidget(self.hide_win_btn)
+
+        top_bar.addStretch(1)
 
         self.exit_btn = QPushButton("Stop All && Exit (Ctrl+Q)")
         self.exit_btn.setStyleSheet(

@@ -11,6 +11,7 @@ A robust Python application that continuously monitors webcam(s), detects user p
 - **Automatic Recording**: Starts recording when user is detected (motion mode) or when USB camera is connected (USB mode), stops after configurable absence timeout or USB disconnection
 - **Intelligent Buffering**: Continues recording for a configurable period after user leaves (default: 35 seconds) - motion detect mode only
 - **LSL Integration**: Sends LSL markers for recording start/stop events with camera identification, enabling synchronization with EEG, motion capture, and other data streams
+- **Interaction Events**: Optional Windows modality that logs meaningful UI state changes (focus, invokes, menus, file/workspace paths) to LSL and `.txt`/`.jsonl` without keystroke capture
 - **Configurable Settings**: YAML-based configuration for video quality, detection parameters, buffer timeouts, and per-camera settings
 - **Graceful Shutdown**: Handles interruptions cleanly, ensuring video files are properly saved
 - **Robust Error Handling**: Automatic camera detection, codec fallbacks, graceful degradation, and USB reconnection support
@@ -371,18 +372,41 @@ Losslessly cut a sub-clip without re-encoding:
 ffmpeg -ss 00:20:00 -to 00:25:00 -i 2026-11-25_14-00-00_mon0.mkv -c copy clip.mkv
 ```
 
-## Recording Groups, Status Window, & Source Singletons
+## Interaction Event Recorder (Windows UI State Changes)
 
-To supervise multiple independent recording sources (for example `ddagrab` desktop capture and `debut` DirectShow webcam A/V) inside a **single process** with **one Windows system tray icon** and a **PyQt6 Status & Control Window**:
+`InteractionRecorder` (`src/interaction_recorder.py`) watches meaningful Windows UI state changes via WinEventHook + UI Automation / IAccessible enrichment (not raw keystroke or mouse hooks). It emits an irregular LSL string stream (`InteractionEvents`) and optional timestamped `.txt` / `.jsonl` logs, for example:
+
+```text
+2026-05-04T15:12:01.234-07:00 Clicked Titlebar 'X' Button for Window "Cursor - continuous_video_recorder".
+2026-05-04T15:12:02.010-07:00 Focus Changed to window "VSCode"
+2026-05-04T15:12:05.880-07:00 Open Project > "SomeProjectName.code-workspace"
+```
+
+Captured categories (configurable under `interaction.events`): focus/window lifecycle, control invoke, menus, file dialogs, and title/path heuristics for editor/workspace files. Passwords and raw keystrokes are intentionally not recorded.
 
 ```powershell
-# Launch the default Desktop + Debut recording group (launch console hides to system tray automatically)
+# Standalone modality
+uv run interaction-events
+uv run interaction-events --config config_interaction.yaml --out D:\logs\interaction
+
+# Or via Python
+python examples/interaction_example.py
+```
+
+Singleton lock key: `interaction:desktop` (only one interaction logger per machine). Add `config_interaction.yaml` as a `group.sources[]` entry (see `config_group_debut_ddagrab.yaml`) to run it beside desktop/webcam capture.
+
+## Recording Groups, Status Window, & Source Singletons
+
+To supervise multiple independent recording sources (for example `ddagrab` desktop capture, `debut` DirectShow webcam A/V, and `interaction` UI events) inside a **single process** with **one Windows system tray icon** and a **PyQt6 Status & Control Window**:
+
+```powershell
+# Launch the default Desktop + Debut + Interaction recording group (launch console hides to system tray automatically)
 uv run recording-group
 # or: .\scripts\recording-group.ps1
 
 # Custom group YAML or ad-hoc list of existing standalone source YAMLs
 uv run recording-group --config config_group_debut_ddagrab.yaml
-uv run recording-group --sources config_ddagrab_desktop.yaml config_webcam_debut.yaml
+uv run recording-group --sources config_ddagrab_desktop.yaml config_webcam_debut.yaml config_interaction.yaml
 
 # Headless tray-only mode, or keep launch console visible on startup
 uv run recording-group --no-window
@@ -391,7 +415,7 @@ uv run recording-group --show-console
 
 ### Cross-Process Per-Source Singleton Locks
 
-Both `recording-group` and standalone launchers (`debut-example`, `ddagrab-desktop`, `epocx-eyecam-usb`, `main.py`) acquire OS-level per-source locks (`Local\CVR_Source_v1_...` Win32 named mutexes on Windows; `flock` on macOS/Linux) keyed by canonical hardware target (`ddagrab:monitor_0`, `camera:hd_pro_webcam_c920`, etc.):
+Both `recording-group` and standalone launchers (`debut-example`, `ddagrab-desktop`, `interaction-events`, `epocx-eyecam-usb`, `main.py`) acquire OS-level per-source locks (`Local\CVR_Source_v1_...` Win32 named mutexes on Windows; `flock` on macOS/Linux) keyed by canonical hardware target (`ddagrab:monitor_0`, `camera:hd_pro_webcam_c920`, `interaction:desktop`, etc.):
 
 - While a recording group is running, launching a standalone script (or overlapping group) for any monitored source is blocked immediately with exit code `2` and reports the owning PID and config.
 - Launching a recording group uses **all-or-nothing** lock acquisition: if any member source is already running in another process, the group rolls back and exits cleanly before starting capture.
@@ -467,6 +491,9 @@ continuous_video_recorder/
 │   ├── recorder.py         # Video recording management using VidGear WriteGear
 │   ├── dshow_recorder.py   # DirectShow synchronized A/V FFmpeg subprocess recorder
 │   ├── ddagrab_recorder.py # 24/7 GPU-only Windows desktop FFmpeg ddagrab recorder
+│   ├── interaction_recorder.py # Windows UI interaction / state-change event recorder
+│   ├── interaction_capture.py  # WinEventHook + UIA/IAccessible capture
+│   ├── interaction_events.py   # Event model, summaries, path heuristics
 │   ├── lsl_trigger.py      # LSL marker stream for recording events
 │   ├── config_loader.py    # Configuration loading and validation
 │   └── utils.py            # Helper functions (logging, file management)
@@ -480,8 +507,9 @@ continuous_video_recorder/
 - **VideoRecorder**: Handles video file writing using VidGear's WriteGear API in non-compression mode
 - **DirectShowAVRecorder**: Single-graph DirectShow audio+video capture via FFmpeg subprocess with timing sidecars
 - **DDAGrabRecorder**: 24/7 GPU-only Windows desktop supervisor (`ddagrab` -> NVENC/QSV/AMF -> VFR Matroska segments)
+- **InteractionRecorder**: Windows UI interaction / state-change logger (LSL + optional `.txt`/`.jsonl`)
 - **PresenceDetector**: Per-camera presence detection using hybrid face and motion detection
-- **LSLTrigger**: Shared LSL marker stream with camera identification in metadata
+- **LSLTrigger**: Shared LSL marker / event stream with camera or modality identification in metadata
 
 ## License
 

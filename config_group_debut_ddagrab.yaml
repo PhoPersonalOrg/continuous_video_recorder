@@ -1,9 +1,9 @@
-# Multi-source Recording Group: Desktop (DDAGrab GPU) + Debut Webcam (DirectShow A/V)
+# Multi-source Recording Group: Desktop (DDAGrab GPU) + Debut Webcam + Interaction Events
 # Managed by a single process, PyQt6 Status Window, and Windows System Tray icon.
 # Acquires OS-level singleton locks per hardware source so standalone launchers cannot collide.
 
 group:
-  name: "Desktop + Debut"
+  name: "Desktop + Debut + Interaction"
   log_dir: ./desktop_recordings/group_logs
   window_enabled: true
   show_window_on_start: true
@@ -24,6 +24,12 @@ group:
       overrides:
         preview:
           enabled: false
+
+    - id: interaction_events
+      label: "Interaction Events"
+      config_path: config_interaction.yaml
+      enabled: true
+      restart_on_error: true
 
 tray:
   enabled: true

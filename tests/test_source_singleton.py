@@ -28,14 +28,17 @@ def test_derive_source_lock_keys_matches_standalone_and_group_configs():
     dda_cfg = ConfigLoader.load_config(REPO_ROOT / "config_ddagrab_desktop.yaml")
     debut_cfg = ConfigLoader.load_config(REPO_ROOT / "config_webcam_debut.yaml")
     epoc_cfg = ConfigLoader.load_config(REPO_ROOT / "config_epocX_eyecamUSB.yaml")
+    interaction_cfg = ConfigLoader.load_config(REPO_ROOT / "config_interaction.yaml")
 
     dda_keys = derive_source_lock_keys(dda_cfg, resolve_dshow=False)
     debut_keys = derive_source_lock_keys(debut_cfg, resolve_dshow=False)
     epoc_keys = derive_source_lock_keys(epoc_cfg, resolve_dshow=False)
+    interaction_keys = derive_source_lock_keys(interaction_cfg, resolve_dshow=False)
 
     assert dda_keys == ["ddagrab:monitor_0"]
     assert debut_keys == ["camera:hd_pro_webcam_c920"]
     assert epoc_keys == ["camera:usb_camera"]
+    assert interaction_keys == ["interaction:desktop"]
 
     group_cfg = ConfigLoader.load_group_config(REPO_ROOT / "config_group_debut_ddagrab.yaml")
     group_keys: list[str] = []
@@ -43,7 +46,7 @@ def test_derive_source_lock_keys_matches_standalone_and_group_configs():
         group_keys.extend(derive_source_lock_keys(src["resolved_config"], resolve_dshow=False))
     ## END for src in group_cfg["group"]["sources"]....
 
-    assert sorted(group_keys) == sorted(dda_keys + debut_keys)
+    assert sorted(group_keys) == sorted(dda_keys + debut_keys + interaction_keys)
 
 
 def test_in_process_duplicate_source_blocked_and_released():

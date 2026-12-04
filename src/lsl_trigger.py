@@ -5,7 +5,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from src.lsl_source_id import compute_lsl_source_id
+from src.lsl_source_id import compute_lsl_source_id, compute_modality_lsl_source_id
 
 if TYPE_CHECKING:
     from pylsl import StreamInfo, StreamOutlet
@@ -32,18 +32,38 @@ except ImportError:
 class LSLTrigger(EasyTimeSyncParsingMixin):
     """LSL marker stream for sending recording events."""
 
-    def __init__(self, config: Dict[str, Any], camera_id: int = 0):
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        camera_id: int = 0,
+        *,
+        modality: Optional[str] = None,
+        modality_role: str = "desktop",
+    ):
         """Initialize LSL trigger system.
 
         Args:
             config: Full application configuration (uses ``lsl`` and ``webcam`` for outlet identity).
             camera_id: Camera index for ``compute_lsl_source_id`` when ``lsl.auto_source_id`` is true.
+            modality: When set (e.g. ``\"interaction\"``), derive ``source_id`` via
+                ``compute_modality_lsl_source_id`` instead of webcam metadata.
+            modality_role: Role segment for non-camera modalities (default ``desktop``).
         """
         self.config = dict(config.get("lsl", {}))
         if self.config.get("auto_source_id", True):
-            self.config["source_id"] = compute_lsl_source_id(config, camera_id)
+            if modality:
+                self.config["source_id"] = compute_modality_lsl_source_id(
+                    config, modality=modality, role=modality_role
+                )
+            else:
+                self.config["source_id"] = compute_lsl_source_id(config, camera_id)
         self.enabled = self.config.get("enabled", False) and lsl_available
         self.outlet: Optional[StreamOutlet] = None
+        self._stream_description = (
+            "Interaction / state-change event markers"
+            if modality == "interaction"
+            else "Recording start/stop markers with multi-camera support"
+        )
         
         if self.enabled:
             try:
@@ -65,7 +85,7 @@ class LSLTrigger(EasyTimeSyncParsingMixin):
         # Add some metadata
         info.desc().append_child_value("manufacturer", "ContinuousVideoRecorder")
         info.desc().append_child_value("version", "0.3.1")
-        info.desc().append_child_value("description", "Recording start/stop markers with multi-camera support")
+        info.desc().append_child_value("description", self._stream_description)
 
         ## add a custom timestamp field to the stream info:
         info = self.EasyTimeSyncParsingMixin_add_lsl_outlet_info(info=info)
@@ -112,7 +132,17 @@ class LSLTrigger(EasyTimeSyncParsingMixin):
         info = self.get_lsl_outlet_camera_markers_stream_info()
         self.outlet = pylsl.StreamOutlet(info)
         logger.info(f"LSL stream created with info: {info}") # '{stream_name}' created with source_id '{source_id}'
-    
+
+    def send_event(self, marker_value: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """Push an arbitrary string marker (optional JSON metadata channel)."""
+        if not self.enabled or self.outlet is None:
+            return
+        try:
+            marker = self._build_marker_sample(str(marker_value), metadata)
+            self.outlet.push_sample(marker)
+            logger.debug("LSL event sent: %s", marker_value)
+        except Exception as e:
+            logger.warning("Failed to send LSL event %r: %s", marker_value, e)
 
     def send_start_marker(self, metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send recording start marker.
@@ -120,17 +150,8 @@ class LSLTrigger(EasyTimeSyncParsingMixin):
         Args:
             metadata: Optional metadata to include (e.g., camera_id, filename, session_id).
         """
-        if not self.enabled or self.outlet is None:
-            return
-        
-        try:
-            marker_value = str(self.config.get("marker_start", "RECORDING_START"))
-            marker = self._build_marker_sample(marker_value, metadata)
-            self.outlet.push_sample(marker)
-            logger.debug(f"LSL marker sent: {marker_value}")
-        except Exception as e:
-            logger.warning(f"Failed to send LSL start marker: {e}")
-    
+        marker_value = str(self.config.get("marker_start", "RECORDING_START"))
+        self.send_event(marker_value, metadata)
 
     def send_stop_marker(self, metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send recording stop marker.
@@ -138,17 +159,8 @@ class LSLTrigger(EasyTimeSyncParsingMixin):
         Args:
             metadata: Optional metadata to include (e.g., camera_id, filename, session_id, duration).
         """
-        if not self.enabled or self.outlet is None:
-            return
-        
-        try:
-            marker_value = str(self.config.get("marker_stop", "RECORDING_STOP"))
-            marker = self._build_marker_sample(marker_value, metadata)
-            self.outlet.push_sample(marker)
-            logger.debug(f"LSL marker sent: {marker_value}")
-        except Exception as e:
-            logger.warning(f"Failed to send LSL stop marker: {e}")
-    
+        marker_value = str(self.config.get("marker_stop", "RECORDING_STOP"))
+        self.send_event(marker_value, metadata)
 
     def close(self) -> None:
         """Close LSL stream outlet."""

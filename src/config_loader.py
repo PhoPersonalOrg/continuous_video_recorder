@@ -105,6 +105,23 @@ class ConfigLoader:
             "retention_max_days": None,
             "process_priority": "below_normal",
         },
+        "interaction": {
+            "output_dir": "./interaction_logs",
+            "write_text_log": True,
+            "write_jsonl": True,
+            "filename_pattern": "interaction_%Y-%m-%d_%H-%M-%S",
+            "auto_split_duration": 3600,
+            "events": {
+                "focus": True,
+                "window_lifecycle": True,
+                "control_invoke": True,
+                "menus": True,
+                "file_dialogs": True,
+                "title_path_heuristics": True,
+            },
+            "ignore_process_names": [],
+            "include_own_process": False,
+        },
         "tray": {
             "enabled": True,
             "indicator_shape": "circle",  # hexagon | circle (not square — reserved for stop)
@@ -221,9 +238,39 @@ class ConfigLoader:
         assert isinstance(config.get("hotkeys", {}).get("manual_split_enabled", True), bool)
 
         capture_config = config.get("capture", {})
-        assert capture_config.get("backend", "frame_pipe") in ["frame_pipe", "dshow_av", "ddagrab"]
+        assert capture_config.get("backend", "frame_pipe") in [
+            "frame_pipe",
+            "dshow_av",
+            "ddagrab",
+            "interaction",
+        ]
         assert isinstance(capture_config.get("write_timing_sidecar", True), bool)
         assert isinstance(capture_config.get("use_wallclock_timestamps", False), bool)
+
+        interaction_config = config.get("interaction", {})
+        if interaction_config:
+            assert isinstance(interaction_config.get("write_text_log", True), bool)
+            assert isinstance(interaction_config.get("write_jsonl", True), bool)
+            assert isinstance(interaction_config.get("include_own_process", False), bool)
+            auto_split = interaction_config.get("auto_split_duration", 3600)
+            assert not isinstance(auto_split, bool) and float(auto_split) >= 0
+            pattern = str(interaction_config.get("filename_pattern", "interaction_%Y-%m-%d_%H-%M-%S")).strip()
+            assert pattern, "interaction.filename_pattern must be non-empty"
+            ignore = interaction_config.get("ignore_process_names", [])
+            assert isinstance(ignore, list), "interaction.ignore_process_names must be a list"
+            events = interaction_config.get("events", {})
+            if events:
+                assert isinstance(events, dict), "interaction.events must be a mapping"
+                for key in (
+                    "focus",
+                    "window_lifecycle",
+                    "control_invoke",
+                    "menus",
+                    "file_dialogs",
+                    "title_path_heuristics",
+                ):
+                    if key in events:
+                        assert isinstance(events[key], bool), f"interaction.events.{key} must be bool"
 
         ddagrab_config = config.get("ddagrab", {})
         if ddagrab_config:
@@ -367,6 +414,8 @@ class ConfigLoader:
             mons = source_cfg.get("ddagrab", {}).get("output_idx", [0])
             mon_str = ",".join(str(m) for m in mons) if isinstance(mons, list) else str(mons)
             return f"Desktop DDAGrab (mon {mon_str})"
+        if backend == "interaction":
+            return "Interaction Events"
         webcam = source_cfg.get("webcam", {}) or {}
         cam0 = webcam.get("camera_0", {}) if isinstance(webcam.get("camera_0"), dict) else {}
         cam_name = str(cam0.get("name") or "").strip()

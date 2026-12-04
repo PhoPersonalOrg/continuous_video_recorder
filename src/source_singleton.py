@@ -210,6 +210,10 @@ def derive_source_lock_keys(
 
         return sorted(keys)
 
+    if backend == "interaction":
+        keys.add("interaction:desktop")
+        return sorted(keys)
+
     if backend == "dshow_av":
         webcam = config.get("webcam", {}) or {}
         camera_0 = webcam.get("camera_0", {}) if isinstance(webcam.get("camera_0"), Mapping) else {}

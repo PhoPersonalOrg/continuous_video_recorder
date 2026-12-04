@@ -205,12 +205,14 @@ class _FakeManagedSource(ManagedRecordingSource):
 
 def test_load_group_config_and_build_from_sources():
     grp = ConfigLoader.load_group_config(REPO_ROOT / "config_group_debut_ddagrab.yaml")
-    assert grp["group"]["name"] == "Desktop + Debut"
+    assert grp["group"]["name"] == "Desktop + Debut + Interaction"
     assert grp["group"]["hide_console_on_start"] is True
     sources = grp["group"]["sources"]
-    assert len(sources) == 2
+    assert len(sources) == 3
     assert sources[0]["id"] == "desktop_ddagrab"
     assert sources[1]["id"] == "debut_webcam"
+    assert sources[2]["id"] == "interaction_events"
+    assert sources[2]["resolved_config"]["capture"]["backend"] == "interaction"
     for src in sources:
         assert src["resolved_config"]["tray"]["enabled"] is False
         assert src["resolved_config"]["preview"]["enabled"] is False

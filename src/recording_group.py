@@ -17,6 +17,7 @@ from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Sequence
 from src.config_loader import ConfigLoader
 from src.ddagrab_recorder import DDAGrabRecorder, ExponentialBackoff
 from src.dshow_recorder import DirectShowAVRecorder
+from src.interaction_recorder import InteractionRecorder
 from src.lsl_trigger import LSLTrigger
 from src.source_singleton import (
     SourceSingletonGuard,
@@ -959,6 +960,162 @@ class UsbManagedSource(ManagedRecordingSource):
         )
 
 
+class InteractionManagedSource(ManagedRecordingSource):
+    """Managed wrapper around `InteractionRecorder` (Windows UI state-change events)."""
+
+    def __init__(
+        self,
+        *,
+        source_id: str,
+        label: str,
+        config: Dict[str, Any],
+        config_path: Optional[str] = None,
+        restart_on_error: bool = True,
+    ) -> None:
+        super().__init__(
+            source_id=source_id,
+            label=label,
+            backend="interaction",
+            config=config,
+            config_path=config_path,
+            restart_on_error=restart_on_error,
+        )
+        self._lock = threading.Lock()
+        self._recorder: Optional[InteractionRecorder] = None
+        self._error_message: Optional[str] = None
+        self._state = SourceState.STOPPED
+
+    def start(self) -> bool:
+        with self._lock:
+            if self._recorder is not None and self._recorder.is_running:
+                return True
+            self._state = SourceState.STARTING
+            self._error_message = None
+
+        try:
+            rec = InteractionRecorder(self.config)
+            rec.start()
+        except Exception as exc:
+            msg = str(exc)
+            logger.error("[%s] Failed to start InteractionRecorder: %s", self.label, msg)
+            self.append_log(f"ERROR starting InteractionRecorder: {msg}")
+            with self._lock:
+                self._recorder = None
+                self._state = SourceState.ERROR
+                self._error_message = msg
+            return False
+
+        with self._lock:
+            self._recorder = rec
+            self._state = SourceState.RECORDING
+            self._error_message = None
+        out = rec.get_output_dir()
+        self.append_log(f"Started InteractionRecorder (out={out})")
+        return True
+
+    def stop(self) -> None:
+        with self._lock:
+            rec = self._recorder
+            self._recorder = None
+            self._state = SourceState.STOPPED
+            self._error_message = None
+        if rec is not None:
+            rec.stop()
+            self.append_log("Stopped InteractionRecorder.")
+
+    def split(self) -> bool:
+        with self._lock:
+            rec = self._recorder
+        if rec is None or not rec.is_running:
+            return False
+        new_path = rec.split_recording()
+        if new_path is None:
+            self.append_log("Split requested, but interaction logs were not rotated.")
+            return False
+        self.append_log(f"Manual split complete -> {new_path.name}")
+        return True
+
+    def is_recording(self) -> bool:
+        with self._lock:
+            rec = self._recorder
+        return bool(rec is not None and rec.is_running)
+
+    def has_error(self) -> bool:
+        with self._lock:
+            if self._state == SourceState.ERROR:
+                return True
+            rec = self._recorder
+            err = self._error_message
+        if rec is None:
+            return False
+        return bool(err or rec.error_message)
+
+    def get_current_file(self) -> Optional[Path]:
+        with self._lock:
+            rec = self._recorder
+        if rec is None:
+            return None
+        return rec.get_current_file()
+
+    def get_output_dir(self) -> Path:
+        inter = self.config.get("interaction", {}) or {}
+        return Path(inter.get("output_dir", "./interaction_logs"))
+
+    def status_snapshot(self) -> SourceStatusSnapshot:
+        with self._lock:
+            rec = self._recorder
+            state = self._state
+            err_msg = self._error_message
+
+        out_dir = self.get_output_dir()
+        if rec is None:
+            return SourceStatusSnapshot(
+                source_id=self.source_id,
+                label=self.label,
+                backend=self.backend,
+                state=state,
+                is_recording=False,
+                has_error=(state == SourceState.ERROR),
+                current_file=None,
+                output_dir=out_dir,
+                duration_seconds=0.0,
+                size_bytes=None,
+                restart_count=0,
+                detail_text=err_msg or "Stopped",
+                error_message=err_msg,
+                config_path=self.config_path,
+            )
+
+        st = rec.status()
+        running = bool(st.get("is_running"))
+        has_err = (state == SourceState.ERROR) or bool(st.get("error_message") or err_msg)
+        cur = rec.get_current_file()
+        events = int(st.get("event_count", 0))
+        duration = float(st.get("duration_seconds", 0.0))
+        eff_state = (
+            SourceState.ERROR
+            if has_err
+            else (SourceState.RECORDING if running else SourceState.STOPPED)
+        )
+        detail = f"events={events}"
+        return SourceStatusSnapshot(
+            source_id=self.source_id,
+            label=self.label,
+            backend=self.backend,
+            state=eff_state,
+            is_recording=running,
+            has_error=has_err,
+            current_file=cur,
+            output_dir=rec.get_output_dir(),
+            duration_seconds=duration,
+            size_bytes=None,
+            restart_count=0,
+            detail_text=detail,
+            error_message=(err_msg or st.get("error_message")) if has_err else None,
+            config_path=self.config_path,
+        )
+
+
 def build_managed_source(source_spec: Mapping[str, Any]) -> ManagedRecordingSource:
     """Instantiate the appropriate `ManagedRecordingSource` subclass for a normalized group source spec."""
     source_id = str(source_spec["id"])
@@ -978,6 +1135,14 @@ def build_managed_source(source_spec: Mapping[str, Any]) -> ManagedRecordingSour
         )
     if backend == "dshow_av":
         return DShowManagedSource(
+            source_id=source_id,
+            label=label,
+            config=cfg,
+            config_path=cfg_path,
+            restart_on_error=restart_on_error,
+        )
+    if backend == "interaction":
+        return InteractionManagedSource(
             source_id=source_id,
             label=label,
             config=cfg,

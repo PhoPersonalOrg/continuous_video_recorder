@@ -1,0 +1,37 @@
+# Windows UI interaction / state-change event recorder.
+# Emits LSL InteractionEvents markers and optional .txt / .jsonl logs.
+# Must run in the interactive user session (not a Session 0 Windows service).
+
+capture:
+  backend: interaction
+
+interaction:
+  output_dir: ./interaction_logs
+  write_text_log: true
+  write_jsonl: true
+  filename_pattern: "interaction_%Y-%m-%d_%H-%M-%S"
+  auto_split_duration: 3600   # seconds; 0 disables auto-split
+  events:
+    focus: true
+    window_lifecycle: true
+    control_invoke: true
+    menus: true
+    file_dialogs: true
+    title_path_heuristics: true
+  ignore_process_names: []
+  include_own_process: false
+
+lsl:
+  enabled: true
+  auto_source_id: true
+  stream_name: InteractionEvents
+  stream_type: Events
+  source_id: interaction_desktop
+  include_metadata: true
+
+tray:
+  enabled: true
+  indicator_shape: circle
+  indicator_color: "#00AAFF"
+  flash_interval_ms: 500
+  minimize_to_tray: true
