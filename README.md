@@ -11,6 +11,7 @@ A robust Python application that continuously monitors webcam(s), detects user p
 - **Automatic Recording**: Starts recording when user is detected (motion mode) or when USB camera is connected (USB mode), stops after configurable absence timeout or USB disconnection
 - **Intelligent Buffering**: Continues recording for a configurable period after user leaves (default: 35 seconds) - motion detect mode only
 - **LSL Integration**: Sends LSL markers for recording start/stop events with camera identification, enabling synchronization with EEG, motion capture, and other data streams
+- **Interaction Events**: Optional Windows modality that logs meaningful UI state changes (focus, invokes, menus, file/workspace paths) to LSL and `.txt`/`.jsonl` without keystroke capture
 - **Configurable Settings**: YAML-based configuration for video quality, detection parameters, buffer timeouts, and per-camera settings
 - **Graceful Shutdown**: Handles interruptions cleanly, ensuring video files are properly saved
 - **Robust Error Handling**: Automatic camera detection, codec fallbacks, graceful degradation, and USB reconnection support
@@ -308,6 +309,130 @@ Example: `session_2025-01-15_14-30-25.mp4`
 
 Logs are saved in the `recordings/logs/` directory with timestamped filenames.
 
+## 24/7 Desktop Recording Backend (FFmpeg DDAGrab)
+
+For continuous (24/7) low-overhead Windows desktop recording at up to 4 fps, `DDAGrabRecorder` (`src/ddagrab_recorder.py`) captures the screen via DXGI Desktop Duplication (`ddagrab` lavfi source) and keeps frames on the GPU as D3D11 textures all the way into a hardware encoder (`NVENC` / `QSV` / `AMF`):
+
+- **Zero CPU pixel path**: Frames never touch Python or CPU memory (`hwdownload`, CPU `scale`/`format`, and software encoders like `libx264`/`libx265` are strictly forbidden).
+- **Near-zero idle cost**: With `dup_frames: false` and `-fps_mode vfr`, unchanged desktop screens emit zero frames, costing ~0% CPU/GPU and ~0 disk while idle.
+- **Crash-safe Matroska segments**: Writes hourly `.mkv` segments (`-segment_format matroska`) and sends `q` to FFmpeg stdin on clean shutdown so segments remain readable even after power loss or forced termination.
+- **24/7 supervision**: Automatically restarts FFmpeg with exponential backoff across UAC prompts, workstation lock/unlock, sleep/resume, DPI/resolution changes, and monitor hot-plugs.
+
+### Running Desktop Capture
+
+Requires **Windows 8+** and **FFmpeg >= 6.0** (`>= 7.0` required for `dup_frames: false`; gyan.dev or BtbN builds work out of the box):
+
+```powershell
+# Run with config_ddagrab_desktop.yaml
+python examples/ddagrab_example.py
+
+# Override monitors, quality, and output folder from the CLI
+python examples/ddagrab_example.py --monitors 0 1 --cq 32 --out D:\rec
+
+# Or via the console script
+uv run ddagrab-desktop --monitors 0 --cq 32 --out D:\rec
+```
+
+### Configuration (`config_ddagrab_desktop.yaml`)
+
+- `encoder`: `"auto"` (probes `av1_nvenc` -> `hevc_nvenc` -> `av1_qsv` -> `hevc_qsv` -> `av1_amf` -> `hevc_amf` -> `h264_*` with a 4-frame live encode; never falls back to software). Use AV1 on RTX 40+ / Intel Arc / AMD RDNA3+ for the smallest files.
+- `cq`: `32` default (`30`–`35` recommended for crisp, readable desktop text; higher values produce smaller files). Mapped automatically to `-cq` (NVENC), `-global_quality` (QSV), or `-rc cqp -qp_i/-qp_p` (AMF).
+- `framerate`: `4` (maximum capture rate; 1 frame per 250 ms).
+- `dup_frames`: `false` (skip duplicate frames when the screen is static).
+- `gop`: `1200` (1 keyframe per 5 minutes at 4 fps).
+- `segment_seconds`: `3600` (1-hour `.mkv` segments).
+- `output_idx`: `[0]` (monitor index or list of monitor indices; spawns one supervised FFmpeg process per monitor).
+- `retention_max_gb` / `retention_max_days`: Optional automatic cleanup deleting the oldest `.mkv` segments every 10 minutes.
+- `process_priority`: `"below_normal"` (default) | `"idle"` | `"normal"`.
+
+> **Disk usage tuning**: Measure total disk usage after your first **24 hours** of normal desktop activity and tune `cq` (e.g. `30`–`36`) and `gop` accordingly, alongside `retention_max_gb` / `retention_max_days`.
+
+### Running Automatically at Logon (Windows Task Scheduler)
+
+`ddagrab` uses DXGI Desktop Duplication and **must run in the interactive user session**. It **cannot** run as a Windows Service in Session 0 because Session 0 has no access to the interactive desktop.
+
+To start automatically when you sign in:
+1. Open **Task Scheduler** -> **Create Task...**
+2. **General** tab: Select **Run only when user is logged on** (do *not* select "Run whether user is logged on or not").
+3. **Triggers** tab: New -> Begin the task: **At log on** (for your user account).
+4. **Actions** tab: Start a program -> `uv.exe` (or `.venv\Scripts\python.exe`) with arguments `run ddagrab-desktop --config C:\path\to\config_ddagrab_desktop.yaml` and **Start in** set to the repository root.
+5. **Settings** tab: Uncheck "Stop the task if it runs longer than: 3 days" so it runs continuously 24/7.
+
+### Extracting Frames or Clips
+
+Extract a single PNG frame at a timestamp inside an hourly segment:
+
+```powershell
+ffmpeg -ss 00:23:00 -i 2026-11-25_14-00-00_mon0.mkv -frames:v 1 out.png
+```
+
+Losslessly cut a sub-clip without re-encoding:
+
+```powershell
+ffmpeg -ss 00:20:00 -to 00:25:00 -i 2026-11-25_14-00-00_mon0.mkv -c copy clip.mkv
+```
+
+## Interaction Event Recorder (Windows UI State Changes)
+
+`InteractionRecorder` (`src/interaction_recorder.py`) watches meaningful Windows UI state changes via WinEventHook + UI Automation / IAccessible enrichment (not raw keystroke or mouse hooks). It emits an irregular LSL string stream (`InteractionEvents`) and optional timestamped `.txt` / `.jsonl` logs, for example:
+
+```text
+2026-05-04T15:12:01.234-07:00 Clicked Titlebar 'X' Button for Window "Cursor - continuous_video_recorder".
+2026-05-04T15:12:02.010-07:00 Focus Changed to window "VSCode"
+2026-05-04T15:12:05.880-07:00 Open Project > "SomeProjectName.code-workspace"
+```
+
+Captured categories (configurable under `interaction.events`): focus/window lifecycle, control invoke, menus, file dialogs, and title/path heuristics for editor/workspace files. Passwords and raw keystrokes are intentionally not recorded.
+
+```powershell
+# Standalone modality
+uv run interaction-events
+uv run interaction-events --config config_interaction.yaml --out D:\logs\interaction
+
+# Or via Python
+python examples/interaction_example.py
+```
+
+Singleton lock key: `interaction:desktop` (only one interaction logger per machine). Add `config_interaction.yaml` as a `group.sources[]` entry (see `config_group_debut_ddagrab.yaml`) to run it beside desktop/webcam capture.
+
+## Recording Groups, Status Window, & Source Singletons
+
+To supervise multiple independent recording sources (for example `ddagrab` desktop capture, `debut` DirectShow webcam A/V, and `interaction` UI events) inside a **single process** with **one Windows system tray icon** and a **PyQt6 Status & Control Window**:
+
+```powershell
+# Launch the default Desktop + Debut + Interaction recording group (launch console hides to system tray automatically)
+uv run recording-group
+# or: .\scripts\recording-group.ps1
+
+# Custom group YAML or ad-hoc list of existing standalone source YAMLs
+uv run recording-group --config config_group_debut_ddagrab.yaml
+uv run recording-group --sources config_ddagrab_desktop.yaml config_webcam_debut.yaml config_interaction.yaml
+
+# Headless tray-only mode, or keep launch console visible on startup
+uv run recording-group --no-window
+uv run recording-group --show-console
+```
+
+### Cross-Process Per-Source Singleton Locks
+
+Both `recording-group` and standalone launchers (`debut-example`, `ddagrab-desktop`, `interaction-events`, `epocx-eyecam-usb`, `main.py`) acquire OS-level per-source locks (`Local\CVR_Source_v1_...` Win32 named mutexes on Windows; `flock` on macOS/Linux) keyed by canonical hardware target (`ddagrab:monitor_0`, `camera:hd_pro_webcam_c920`, `interaction:desktop`, etc.):
+
+- While a recording group is running, launching a standalone script (or overlapping group) for any monitored source is blocked immediately with exit code `2` and reports the owning PID and config.
+- Launching a recording group uses **all-or-nothing** lock acquisition: if any member source is already running in another process, the group rolls back and exits cleanly before starting capture.
+- Stopping an individual source from the tray or status window retains its singleton lock until the group exits, and Windows automatically releases kernel mutexes if a process crashes.
+
+### Group Status Window & Keyboard Shortcuts
+
+Closing (`X`) or minimizing the status window hides it to the system tray while recordings continue; left-clicking the tray icon restores it. Inside `RecordingGroupWindow`:
+
+- **`S` / `Ctrl+S`**: Split all active recordings immediately (`Alt+1`..`Alt+9` splits source `1..9` individually).
+- **`O`**: Reveal active recording file(s) in Explorer (`Ctrl+1`..`Ctrl+9` reveals source `1..9` individually).
+- **`C`**: Show or hide the attached Windows console window.
+- **`P`**: Toggle live camera preview on preview-capable USB sources.
+- **`L`**: Expand or collapse per-source live console/FFmpeg stderr log drawers.
+- **`Esc`**: Hide the status window to the system tray.
+- **`Ctrl+Q`**: Gracefully finalize all segments and exit the application.
+
 ## Troubleshooting
 
 ### Camera Not Found
@@ -364,6 +489,11 @@ continuous_video_recorder/
 │   ├── camera_manager.py   # Multi-camera management using VidGear CamGear
 │   ├── detector.py         # Face and motion detection logic
 │   ├── recorder.py         # Video recording management using VidGear WriteGear
+│   ├── dshow_recorder.py   # DirectShow synchronized A/V FFmpeg subprocess recorder
+│   ├── ddagrab_recorder.py # 24/7 GPU-only Windows desktop FFmpeg ddagrab recorder
+│   ├── interaction_recorder.py # Windows UI interaction / state-change event recorder
+│   ├── interaction_capture.py  # WinEventHook + UIA/IAccessible capture
+│   ├── interaction_events.py   # Event model, summaries, path heuristics
 │   ├── lsl_trigger.py      # LSL marker stream for recording events
 │   ├── config_loader.py    # Configuration loading and validation
 │   └── utils.py            # Helper functions (logging, file management)
@@ -375,8 +505,11 @@ continuous_video_recorder/
 
 - **CameraManager**: Manages multiple camera streams using VidGear's CamGear API, providing multi-threaded frame capture
 - **VideoRecorder**: Handles video file writing using VidGear's WriteGear API in non-compression mode
+- **DirectShowAVRecorder**: Single-graph DirectShow audio+video capture via FFmpeg subprocess with timing sidecars
+- **DDAGrabRecorder**: 24/7 GPU-only Windows desktop supervisor (`ddagrab` -> NVENC/QSV/AMF -> VFR Matroska segments)
+- **InteractionRecorder**: Windows UI interaction / state-change logger (LSL + optional `.txt`/`.jsonl`)
 - **PresenceDetector**: Per-camera presence detection using hybrid face and motion detection
-- **LSLTrigger**: Shared LSL marker stream with camera identification in metadata
+- **LSLTrigger**: Shared LSL marker / event stream with camera or modality identification in metadata
 
 ## License
 

@@ -39,3 +39,25 @@ def compute_lsl_source_id(config: Dict[str, Any], camera_id: int) -> str:
             dev = webcam.get("device_index", camera_id)
         third = _sanitize_segment(str(dev))
     return f"{hostname}_{label}_{third}"
+
+
+def compute_modality_lsl_source_id(
+    config: Dict[str, Any],
+    *,
+    modality: str = "interaction",
+    role: str = "desktop",
+) -> str:
+    """Build a hostname-qualified source_id for non-camera modalities.
+
+    Prefers an explicit ``lsl.source_id`` when ``auto_source_id`` is false; otherwise
+    returns ``{hostname}_{modality}_{role}``.
+    """
+    lsl_cfg = config.get("lsl", {}) or {}
+    if not bool(lsl_cfg.get("auto_source_id", True)):
+        explicit = str(lsl_cfg.get("source_id") or "").strip()
+        if explicit:
+            return _sanitize_segment(explicit)
+    hostname = _sanitize_segment(socket.gethostname())
+    mod = _sanitize_segment(modality)
+    role_seg = _sanitize_segment(role)
+    return f"{hostname}_{mod}_{role_seg}"

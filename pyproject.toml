@@ -19,6 +19,7 @@ dependencies = [
     "flask>=3.1.3",
     "pytest>=8.4.2",
     "wmi>=1.5.1; sys_platform == 'win32'",
+    "comtypes>=1.4.0; sys_platform == 'win32'",
     "vidgear>=0.3.3,<0.3.4",
     "phopylslhelper>=1.0.0",
     "textual>=8.2.4",
@@ -33,6 +34,9 @@ phopylslhelper = { path = "../PhoPyLSLhelper", editable = true }
 debut-example = "examples.debut_example:main"
 epocx-eyecam-usb = "examples.epocXEyeCamUSB_example:main"
 m1mbp-webcam = "examples.m1mbp_webcam_example:main"
+ddagrab-desktop = "examples.ddagrab_example:main"
+recording-group = "examples.recording_group_example:main"
+interaction-events = "examples.interaction_example:main"
 
 [project.optional-dependencies]
 windows = [
@@ -52,3 +56,8 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src", "examples"]
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: live Windows desktop + FFmpeg GPU hardware encoder integration test",
+]
