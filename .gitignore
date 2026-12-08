@@ -19,3 +19,7 @@ recordings/*.mp4
 _manual_verify_recordings/CAM_2026-06-22T185641.mkv
 _manual_verify_recordings/CAM_2026-06-22T185641.mkv.timing.json
 _manual_verify_recordings/CAM_2026-06-22T185641.wav
+EXTERNAL/bin/ffmpeg-8.0.1-full_build
+EXTERNAL/bin/ffmpeg-9.1-full_build.7z
+desktop_recordings/
+interaction_logs/
