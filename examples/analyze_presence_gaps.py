@@ -4,10 +4,14 @@ Samples faces sparsely (default 1 Hz) with OpenCV DNN (Haar fallback), stitches
 hourly CAM_/Debut_ segments by wall-clock filename timestamps, and reports
 absence stretches longer than a threshold (default 90 minutes).
 
+Per-video presence samples are cached under ``.presence_gap_cache/`` (or
+``--cache-dir``) keyed by path + size + mtime + sampling params, so later runs
+skip already-processed files.
+
 Usage:
     uv run analyze-presence-gaps "H:/ScreenRecordings/REC_continuous_video_recorder"
     uv run analyze-presence-gaps ./recordings --min-absence-minutes 90 --sample-interval 1 --report presence_gaps.json
-    uv run analyze-presence-gaps file1.mkv file2.mkv --recursive
+    uv run analyze-presence-gaps file1.mkv file2.mkv --refresh-cache
 """
 from __future__ import annotations
 
@@ -67,6 +71,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write gaps to .json or .csv path",
     )
     parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for per-video sample cache (default: <input>/.presence_gap_cache)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Do not read or write the presence sample cache",
+    )
+    parser.add_argument(
+        "--refresh-cache",
+        action="store_true",
+        help="Re-sample all videos and overwrite cache entries",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -97,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         face_confidence=args.face_confidence,
         models_dir=args.models_dir,
         recursive=args.recursive,
+        cache_dir=args.cache_dir,
+        use_cache=not args.no_cache,
+        refresh_cache=args.refresh_cache,
     )
 
     if not result.files_analyzed:

@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import List
 
 from src.presence_gap_analysis import (
     AbsenceGap,
     AnalysisResult,
     PresenceSample,
+    PresenceSampleCache,
     collapse_absence_gaps,
     discover_video_files,
     format_console_report,
@@ -156,16 +158,129 @@ def test_write_json_and_csv_report(tmp_path: Path):
         duration_seconds=7200.0,
         source_files=("CAM_a.mkv", "CAM_b.mkv"),
     )
-    result = AnalysisResult(gaps=[gap], files_analyzed=["CAM_a.mkv", "CAM_b.mkv"], detector_backend="dnn")
+    result = AnalysisResult(
+        gaps=[gap],
+        files_analyzed=["CAM_a.mkv", "CAM_b.mkv"],
+        files_from_cache=["CAM_a.mkv"],
+        files_newly_processed=["CAM_b.mkv"],
+        cache_dir=str(tmp_path / ".presence_gap_cache"),
+        detector_backend="dnn",
+    )
 
     json_path = tmp_path / "gaps.json"
     write_report(result, json_path)
     payload = json.loads(json_path.read_text(encoding="utf-8"))
     assert payload["gaps"][0]["duration_minutes"] == 120.0
     assert payload["gaps"][0]["source_files"] == ["CAM_a.mkv", "CAM_b.mkv"]
+    assert payload["files_from_cache"] == ["CAM_a.mkv"]
+    assert payload["files_newly_processed"] == ["CAM_b.mkv"]
 
     csv_path = tmp_path / "gaps.csv"
     write_report(result, csv_path)
     csv_text = csv_path.read_text(encoding="utf-8")
     assert "duration_minutes" in csv_text
     assert "CAM_a.mkv|CAM_b.mkv" in csv_text
+
+
+def test_presence_sample_cache_roundtrip(tmp_path: Path):
+    video = tmp_path / "CAM_2026-01-01T120000.mkv"
+    video.write_bytes(b"fake-video-bytes")
+    segment_start = datetime(2026, 1, 1, 12, 0, 0)
+    samples: List[PresenceSample] = [
+        PresenceSample(segment_start, True, video.name, 0.0),
+        PresenceSample(segment_start + timedelta(seconds=1), False, video.name, 1.0),
+    ]
+
+    cache = PresenceSampleCache(tmp_path / ".presence_gap_cache")
+    cache.store(
+        video,
+        samples,
+        sample_interval_seconds=1.0,
+        face_confidence=0.5,
+        detector_backend="haar",
+        segment_start=segment_start,
+    )
+    cache.save_index()
+
+    loaded = cache.try_load(
+        video,
+        sample_interval_seconds=1.0,
+        face_confidence=0.5,
+        detector_backend="haar",
+    )
+    assert loaded is not None
+    assert len(loaded) == 2
+    assert loaded[0].present is True
+    assert loaded[1].present is False
+    assert loaded[1].offset_seconds == 1.0
+
+
+def test_presence_sample_cache_miss_on_param_change(tmp_path: Path):
+    video = tmp_path / "CAM_2026-01-01T120000.mkv"
+    video.write_bytes(b"fake-video-bytes")
+    segment_start = datetime(2026, 1, 1, 12, 0, 0)
+    samples = [PresenceSample(segment_start, True, video.name, 0.0)]
+
+    cache = PresenceSampleCache(tmp_path / ".presence_gap_cache")
+    cache.store(
+        video,
+        samples,
+        sample_interval_seconds=1.0,
+        face_confidence=0.5,
+        detector_backend="haar",
+        segment_start=segment_start,
+    )
+    cache.save_index()
+
+    assert (
+        cache.try_load(
+            video,
+            sample_interval_seconds=2.0,
+            face_confidence=0.5,
+            detector_backend="haar",
+        )
+        is None
+    )
+
+
+def test_presence_sample_cache_miss_on_mtime_change(tmp_path: Path):
+    video = tmp_path / "CAM_2026-01-01T120000.mkv"
+    video.write_bytes(b"fake-video-bytes")
+    segment_start = datetime(2026, 1, 1, 12, 0, 0)
+    samples = [PresenceSample(segment_start, True, video.name, 0.0)]
+
+    cache = PresenceSampleCache(tmp_path / ".presence_gap_cache")
+    cache.store(
+        video,
+        samples,
+        sample_interval_seconds=1.0,
+        face_confidence=0.5,
+        detector_backend="haar",
+        segment_start=segment_start,
+    )
+    cache.save_index()
+
+    video.write_bytes(b"fake-video-bytes-changed")
+    assert (
+        cache.try_load(
+            video,
+            sample_interval_seconds=1.0,
+            face_confidence=0.5,
+            detector_backend="haar",
+        )
+        is None
+    )
+
+
+def test_format_console_report_includes_cache_stats():
+    result = AnalysisResult(
+        files_analyzed=["a.mkv", "b.mkv"],
+        files_from_cache=["a.mkv"],
+        files_newly_processed=["b.mkv"],
+        cache_dir="/tmp/.presence_gap_cache",
+        detector_backend="dnn",
+    )
+    text = format_console_report(result)
+    assert "From cache         : 1" in text
+    assert "Newly processed    : 1" in text
+    assert "Cache directory    : /tmp/.presence_gap_cache" in text

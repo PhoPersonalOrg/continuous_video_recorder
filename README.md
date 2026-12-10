@@ -112,6 +112,8 @@ uv run analyze-presence-gaps "H:/ScreenRecordings/REC_continuous_video_recorder"
   --report presence_gaps.json
 ```
 
+Per-video sample timelines are stored under `<input>/.presence_gap_cache/` (override with `--cache-dir`). Later runs reuse unchanged files (same path, size, mtime, sample interval, and confidence). Use `--refresh-cache` to force re-sampling, or `--no-cache` to disable.
+
 ## Configuration
 
 The application uses a `config.yaml` file for configuration. A default configuration file is created automatically if one doesn't exist. You can customize the following settings:

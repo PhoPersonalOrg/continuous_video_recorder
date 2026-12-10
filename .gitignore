@@ -25,3 +25,4 @@ desktop_recordings/
 interaction_logs/
 models/*.caffemodel
 models/*.prototxt
+**/.presence_gap_cache/
