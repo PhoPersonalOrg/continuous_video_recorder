@@ -37,6 +37,8 @@ m1mbp-webcam = "examples.m1mbp_webcam_example:main"
 ddagrab-desktop = "examples.ddagrab_example:main"
 recording-group = "examples.recording_group_example:main"
 interaction-events = "examples.interaction_example:main"
+analyze-presence-gaps = "examples.analyze_presence_gaps:main"
+fetch-face-models = "scripts.fetch_face_models:main"
 
 [project.optional-dependencies]
 windows = [
@@ -55,7 +57,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src", "examples"]
+include = ["src", "examples", "scripts"]
 
 [tool.pytest.ini_options]
 markers = [

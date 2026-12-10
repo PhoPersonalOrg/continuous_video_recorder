@@ -97,6 +97,21 @@ python main.py --config /path/to/your/config.yaml
 
 Press `Ctrl+C` to stop the application gracefully.
 
+### Offline presence-gap analysis
+
+Scan previously recorded webcam videos for long stretches without a face in frame (default threshold: 90 minutes). Hourly `CAM_` / `Debut_` segments are stitched by wall-clock filename timestamps so gaps can span file boundaries.
+
+```bash
+# Optional: download OpenCV DNN face weights into models/ (otherwise Haar fallback)
+uv run fetch-face-models
+
+# Analyze a recordings folder
+uv run analyze-presence-gaps "H:/ScreenRecordings/REC_continuous_video_recorder" \
+  --min-absence-minutes 90 \
+  --sample-interval 1 \
+  --report presence_gaps.json
+```
+
 ## Configuration
 
 The application uses a `config.yaml` file for configuration. A default configuration file is created automatically if one doesn't exist. You can customize the following settings:
