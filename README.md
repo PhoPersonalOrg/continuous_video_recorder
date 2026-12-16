@@ -97,22 +97,13 @@ python main.py --config /path/to/your/config.yaml
 
 Press `Ctrl+C` to stop the application gracefully.
 
-### Offline presence-gap analysis
+### Offline person-presence analysis
 
-Scan previously recorded webcam videos for long stretches without a face in frame (default threshold: 90 minutes). Hourly `CAM_` / `Debut_` segments are stitched by wall-clock filename timestamps so gaps can span file boundaries.
+Batch face-in-frame epochs and enter/leave events live in PhoPyBehavioralHelper. Live capture still uses `src/detector.py`. DNN weights for live capture stay in this repo (`uv run fetch-face-models`).
 
-```bash
-# Optional: download OpenCV DNN face weights into models/ (otherwise Haar fallback)
-uv run fetch-face-models
-
-# Analyze a recordings folder
-uv run analyze-presence-gaps "H:/ScreenRecordings/REC_continuous_video_recorder" \
-  --min-absence-minutes 90 \
-  --sample-interval 1 \
-  --report presence_gaps.json
+```powershell
+uv run --project ..\PhoPyBehavioralHelper pho-webcam-presence "H:\PhoBehaviorProject\RECORDINGS\WebcamRecordings" --recursive --cache-dir F:\FastSwap\Databases\AnalysisData\webcam_presence_cache --report presence.parquet
 ```
-
-Per-video sample timelines are stored under `<input>/.presence_gap_cache/` (override with `--cache-dir`). Later runs reuse unchanged files (same path, size, mtime, sample interval, and confidence). Use `--refresh-cache` to force re-sampling, or `--no-cache` to disable.
 
 ## Configuration
 
