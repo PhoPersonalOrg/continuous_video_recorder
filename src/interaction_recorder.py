@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, TextIO
+from typing import Any, Callable, Dict, Optional, TextIO
 
 from src.interaction_capture import CaptureConfig, InteractionCapture
 from src.interaction_events import InteractionEvent
@@ -60,6 +60,13 @@ class InteractionRecorder:
         self._error_message: Optional[str] = None
         self._supervisor: Optional[threading.Thread] = None
         self._stop_supervisor = threading.Event()
+        self._event_listener: Optional[Callable[[InteractionEvent], None]] = None
+
+    def set_event_listener(
+        self, listener: Optional[Callable[[InteractionEvent], None]]
+    ) -> None:
+        with self._lock:
+            self._event_listener = listener
 
     @property
     def is_running(self) -> bool:
@@ -233,6 +240,14 @@ class InteractionRecorder:
 
     def _on_event(self, event: InteractionEvent) -> None:
         self._write_event(event, count=True)
+        with self._lock:
+            listener = self._event_listener
+        if listener is None:
+            return
+        try:
+            listener(event)
+        except Exception:
+            logger.exception("Interaction event listener failed")
 
     def _write_event(self, event: InteractionEvent, *, count: bool) -> None:
         with self._lock:

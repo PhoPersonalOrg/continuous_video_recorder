@@ -19,6 +19,8 @@ from src.ddagrab_recorder import DDAGrabRecorder, ExponentialBackoff
 from src.dshow_recorder import DirectShowAVRecorder
 from src.interaction_recorder import InteractionRecorder
 from src.lsl_trigger import LSLTrigger
+from src.return_to_computer import ReturnToComputerDetector
+from src.session_end import SessionEndWatcher
 from src.source_singleton import (
     SourceSingletonGuard,
     acquire_sources_all_or_nothing,
@@ -164,7 +166,14 @@ class ManagedRecordingSource:
             has_error=self.has_error,
             state_summary=self.state_summary,
             supports_preview=self.supports_preview,
+            stop_with_group=self.backend != "interaction",
         )
+
+    def set_event_listener(
+        self, listener: Optional[Callable[[Any], None]]
+    ) -> None:
+        """Optional live-event hook; interaction sources override this."""
+        return None
 
 
 class DDAGrabManagedSource(ManagedRecordingSource):
@@ -984,6 +993,16 @@ class InteractionManagedSource(ManagedRecordingSource):
         self._recorder: Optional[InteractionRecorder] = None
         self._error_message: Optional[str] = None
         self._state = SourceState.STOPPED
+        self._event_listener: Optional[Callable[[Any], None]] = None
+
+    def set_event_listener(
+        self, listener: Optional[Callable[[Any], None]]
+    ) -> None:
+        with self._lock:
+            self._event_listener = listener
+            rec = self._recorder
+        if rec is not None:
+            rec.set_event_listener(listener)
 
     def start(self) -> bool:
         with self._lock:
@@ -991,9 +1010,11 @@ class InteractionManagedSource(ManagedRecordingSource):
                 return True
             self._state = SourceState.STARTING
             self._error_message = None
+            listener = self._event_listener
 
         try:
             rec = InteractionRecorder(self.config)
+            rec.set_event_listener(listener)
             rec.start()
         except Exception as exc:
             msg = str(exc)
@@ -1186,6 +1207,8 @@ class RecordingGroupManager:
         lock_namespace: Optional[str] = None,
         source_factory: Callable[[Mapping[str, Any]], ManagedRecordingSource] = build_managed_source,
         poll_console: bool = True,
+        smart_start_notifier: Optional[Callable[[str], None]] = None,
+        tray_exit_prompt: Optional[Callable[[], str]] = None,
     ) -> None:
         self.group_config = group_config
         self.group_config_path = group_config_path
@@ -1199,6 +1222,11 @@ class RecordingGroupManager:
         self.window_enabled = bool(grp.get("window_enabled", True))
         self.show_window_on_start = bool(grp.get("show_window_on_start", True))
         self.hide_console_on_start = bool(grp.get("hide_console_on_start", True))
+        smart_cfg = grp.get("smart_recording_start") or {}
+        self.smart_start_enabled = bool(smart_cfg.get("enabled", True))
+        self.smart_start_idle_hours = float(smart_cfg.get("idle_hours", 4) or 4)
+        self._smart_start_notifier = smart_start_notifier
+        self._tray_exit_prompt = tray_exit_prompt
 
         self.logger = setup_logging(log_dir=self.log_dir)
 
@@ -1222,6 +1250,11 @@ class RecordingGroupManager:
         self._shutdown_event = threading.Event()
         self._shutdown_lock = threading.Lock()
         self._shutdown_done = False
+        self._return_detector: Optional[ReturnToComputerDetector] = None
+        self._pending_return_idle_hours: Optional[float] = None
+        self._return_lock = threading.Lock()
+        self._session_watcher = SessionEndWatcher(self._on_session_end)
+        self._tray_exit_dialog: Any = None
 
         # Background worker queue so GUI/tray clicks never block on FFmpeg process flushes.
         self._bg_queue: queue.Queue[Optional[Callable[[], None]]] = queue.Queue()
@@ -1349,6 +1382,8 @@ class RecordingGroupManager:
         if self.hide_console_on_start and self.tray is not None:
             self.hide_console()
 
+        self._setup_smart_recording_start()
+        self._session_watcher.start()
         return True
 
     # ---- Group & Per-Source Control Operations ----
@@ -1412,6 +1447,8 @@ class RecordingGroupManager:
         if src is None:
             return False
         ok = src.start()
+        if src.backend == "interaction":
+            self._bind_interaction_listeners()
         if self.tray is not None:
             self.tray.refresh_now()
         return ok
@@ -1426,7 +1463,7 @@ class RecordingGroupManager:
         return True
 
     def stop_all(self) -> None:
-        """Stop every source in parallel while keeping singleton locks and the process alive."""
+        """Stop video/desktop sources in parallel; keep interaction recording and singleton locks."""
 
         def _stop_one(src: ManagedRecordingSource) -> None:
             try:
@@ -1436,6 +1473,8 @@ class RecordingGroupManager:
 
         stop_threads: List[threading.Thread] = []
         for src in self._sources_list:
+            if src.backend == "interaction":
+                continue
             t = threading.Thread(
                 target=_stop_one,
                 args=(src,),
@@ -1450,6 +1489,37 @@ class RecordingGroupManager:
             t.join(timeout=25.0)
         ## END for t in stop_threads....
 
+        if self.tray is not None:
+            self.tray.refresh_now()
+
+    def start_all(self) -> None:
+        """Start every source that is not currently recording, in parallel."""
+
+        def _start_one(src: ManagedRecordingSource) -> None:
+            try:
+                src.start()
+            except Exception:
+                self.logger.exception("Failed to start source '%s'", src.label)
+
+        start_threads: List[threading.Thread] = []
+        for src in self._sources_list:
+            if src.is_recording():
+                continue
+            t = threading.Thread(
+                target=_start_one,
+                args=(src,),
+                name=f"group-start-all-{src.source_id}",
+                daemon=True,
+            )
+            start_threads.append(t)
+            t.start()
+        ## END for src in self._sources_list....
+
+        for t in start_threads:
+            t.join(timeout=25.0)
+        ## END for t in start_threads....
+
+        self._bind_interaction_listeners()
         if self.tray is not None:
             self.tray.refresh_now()
 
@@ -1505,9 +1575,202 @@ class RecordingGroupManager:
     def request_exit(self) -> None:
         """Signal the group manager and optional Qt loop to shut down cleanly."""
         self._shutdown_event.set()
+        self._dismiss_tray_exit_prompt()
         win = self.window
         if win is not None:
             win.request_quit_app()
+
+    @property
+    def session_ending(self) -> bool:
+        return self._session_watcher.session_ending
+
+    def notify_session_end(self) -> None:
+        """Treat the process as shutting down with the Windows session; skip prompts."""
+        self._session_watcher.notify_session_end()
+
+    def _on_session_end(self) -> None:
+        self.request_exit()
+
+    def _any_stoppable_recording(self) -> bool:
+        return any(
+            src.backend != "interaction" and src.is_recording()
+            for src in self._sources_list
+        )
+
+    def _handle_tray_exit(self, *, run_async: bool) -> None:
+        if self.session_ending or not self._any_stoppable_recording():
+            self.request_exit()
+            return
+        choice = self._prompt_tray_exit()
+        if choice == "stop":
+            if run_async:
+                self.submit_async(self.stop_all)
+            else:
+                self.stop_all()
+            return
+        if choice == "exit":
+            self.request_exit()
+
+    def _prompt_tray_exit(self) -> str:
+        prompt = self._tray_exit_prompt
+        if prompt is not None:
+            return str(prompt() or "cancel")
+        win = self.window
+        if win is not None and hasattr(win, "prompt_tray_exit"):
+            return str(win.prompt_tray_exit() or "cancel")
+        return self._prompt_tray_exit_with_qt()
+
+    def _prompt_tray_exit_with_qt(self) -> str:
+        try:
+            from src.group_window import ensure_qapplication, prompt_tray_exit_dialog
+        except Exception:
+            self.logger.exception("Unable to show tray exit prompt; exiting")
+            return "exit"
+        ensure_qapplication()
+        self._session_watcher.bind_qt()
+
+        def _store(dialog: Any) -> None:
+            self._tray_exit_dialog = dialog
+
+        try:
+            return prompt_tray_exit_dialog(on_created=_store)
+        finally:
+            self._tray_exit_dialog = None
+
+    def _dismiss_tray_exit_prompt(self) -> None:
+        dialog = self._tray_exit_dialog
+        if dialog is not None:
+            self._reject_dialog(dialog)
+        win = self.window
+        if win is not None and hasattr(win, "dismiss_tray_exit_prompt"):
+            try:
+                win.dismiss_tray_exit_prompt()
+            except Exception:
+                pass
+
+    def _reject_dialog(self, dialog: Any) -> None:
+        try:
+            from PyQt6.QtCore import QMetaObject, Qt, QThread
+            from PyQt6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is not None and QThread.currentThread() is not app.thread():
+                QMetaObject.invokeMethod(
+                    dialog, "reject", Qt.ConnectionType.QueuedConnection
+                )
+                return
+            dialog.reject()
+        except Exception:
+            try:
+                dialog.reject()
+            except Exception:
+                pass
+
+    def _has_interaction_source(self) -> bool:
+        return any(src.backend == "interaction" for src in self._sources_list)
+
+    def _smart_start_active(self) -> bool:
+        return (
+            self.smart_start_enabled
+            and self.smart_start_idle_hours > 0
+            and self._has_interaction_source()
+        )
+
+    def _setup_smart_recording_start(self) -> None:
+        if not self._smart_start_active():
+            self._return_detector = None
+            return
+        idle_seconds = self.smart_start_idle_hours * 3600.0
+        self._return_detector = ReturnToComputerDetector(
+            idle_seconds, started_at=time.time()
+        )
+        self._bind_interaction_listeners()
+        self.logger.info(
+            "Smart recording start enabled (idle_hours=%.2f)",
+            self.smart_start_idle_hours,
+        )
+
+    def _bind_interaction_listeners(self) -> None:
+        if not self._smart_start_active():
+            return
+        for src in self._sources_list:
+            if src.backend == "interaction":
+                src.set_event_listener(self._on_interaction_event)
+        ## END for src in self._sources_list....
+
+    def _on_interaction_event(self, event: Any) -> None:
+        detector = self._return_detector
+        if detector is None:
+            return
+        event_type = str(getattr(event, "event_type", "") or "")
+        if event_type in {"session_start", "session_stop"}:
+            return
+        event_time = getattr(event, "wall_clock_unix", None)
+        if event_time is None:
+            event_time = time.time()
+        if not detector.observe(float(event_time)):
+            return
+        idle_hours = detector.last_gap_seconds / 3600.0
+        with self._return_lock:
+            self._pending_return_idle_hours = idle_hours
+
+    def _maybe_handle_return_to_computer(self, *, async_source_ops: bool) -> None:
+        with self._return_lock:
+            idle_hours = self._pending_return_idle_hours
+            self._pending_return_idle_hours = None
+        if idle_hours is None:
+            return
+        stopped = [src for src in self._sources_list if not src.is_recording()]
+        if not stopped:
+            self.logger.info(
+                "return_to_computer after %.2f idle hours; all modalities already recording",
+                idle_hours,
+            )
+            return
+        labels = ", ".join(src.label for src in stopped)
+        message = (
+            f"No interaction for {idle_hours:.1f} hours. "
+            f"Starting recording for: {labels}."
+        )
+        self.logger.info("return_to_computer: %s", message)
+        self._show_smart_start_popup(message)
+        if async_source_ops:
+            self.submit_async(self.start_all)
+        else:
+            self.start_all()
+
+    def _show_smart_start_popup(self, message: str) -> None:
+        notifier = self._smart_start_notifier
+        if notifier is not None:
+            notifier(message)
+            return
+        win = self.window
+        if win is not None and hasattr(win, "show_smart_start_notice"):
+            win.show_smart_start_notice(message)
+            return
+        self._show_headless_smart_start_popup(message)
+
+    def _show_headless_smart_start_popup(self, message: str) -> None:
+        if sys.platform != "win32":
+            self.logger.info("Smart recording start notice: %s", message)
+            return
+
+        def _popup() -> None:
+            try:
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(
+                    None,
+                    message,
+                    "Starting recording",
+                    0x00000000 | 0x00000040 | 0x00040000 | 0x00010000,
+                )
+            except Exception:
+                self.logger.exception("Failed to show smart recording start popup")
+
+        threading.Thread(
+            target=_popup, name="smart-start-popup", daemon=True
+        ).start()
 
     # ---- Event Pumping (Tray + Console Keys) ----
 
@@ -1522,7 +1785,7 @@ class RecordingGroupManager:
                 fn()
 
         if kind == GroupTrayActionKind.EXIT:
-            self.request_exit()
+            self._handle_tray_exit(run_async=run_async)
         elif kind == GroupTrayActionKind.TOGGLE_WINDOW:
             self.toggle_window()
         elif kind == GroupTrayActionKind.SHOW_WINDOW:
@@ -1553,7 +1816,7 @@ class RecordingGroupManager:
             self.toggle_source_preview(sid)
 
     def process_pending_events(self, *, async_source_ops: bool = False) -> None:
-        """Drain pending tray actions and console hotkeys (`s`, `o`, `c`, `p`, `w`)."""
+        """Drain pending tray actions, console hotkeys, and return-to-computer starts."""
         if self.tray is not None:
             if self.console.poll_minimize_to_tray():
                 self.tray.refresh_now()
@@ -1576,6 +1839,8 @@ class RecordingGroupManager:
                 self.toggle_any_preview()
             if "w" in keys:
                 self.toggle_window()
+
+        self._maybe_handle_return_to_computer(async_source_ops=async_source_ops)
 
     def run(self) -> int:
         """Start group, run PyQt6 status window (or headless loop if `--no-window`), and shut down cleanly."""
@@ -1615,6 +1880,11 @@ class RecordingGroupManager:
         if self._bg_worker is not None and self._bg_worker.is_alive() and self._bg_worker is not threading.current_thread():
             self._bg_worker.join(timeout=2.0)
         self._bg_worker = None
+
+        try:
+            self._session_watcher.stop()
+        except Exception:
+            pass
 
         if self.window is not None:
             try:

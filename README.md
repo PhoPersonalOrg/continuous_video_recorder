@@ -428,6 +428,8 @@ Both `recording-group` and standalone launchers (`debut-example`, `ddagrab-deskt
 - While a recording group is running, launching a standalone script (or overlapping group) for any monitored source is blocked immediately with exit code `2` and reports the owning PID and config.
 - Launching a recording group uses **all-or-nothing** lock acquisition: if any member source is already running in another process, the group rolls back and exits cleanly before starting capture.
 - Stopping an individual source from the tray or status window retains its singleton lock until the group exits, and Windows automatically releases kernel mutexes if a process crashes.
+- Tray **Stop All Recordings** stops video/desktop modalities and leaves the interaction source recording so window-change events continue. After **4 hours** without interaction (`group.smart_recording_start.idle_hours`), the next interaction event is treated as `return_to_computer`. If any modality is stopped, a popup says recording will start and the stopped sources are started automatically.
+- Tray **Exit Application** asks **Stop Recording** or **Exit App** while video/desktop recording is active. If recording is already stopped, Exit quits immediately. Windows shutdown or logoff skips the prompt and finalizes recordings so files close and shutdown is not delayed. Status-window **Stop All & Exit**, `Ctrl+Q`, and `Ctrl+C` still exit directly.
 
 ### Group Status Window & Keyboard Shortcuts
 
@@ -440,6 +442,8 @@ Closing (`X`) or minimizing the status window hides it to the system tray while 
 - **`L`**: Expand or collapse per-source live console/FFmpeg stderr log drawers.
 - **`Esc`**: Hide the status window to the system tray.
 - **`Ctrl+Q`**: Gracefully finalize all segments and exit the application.
+
+Smart recording start is enabled by default for recording groups that include an interaction source. Disable it with `group.smart_recording_start.enabled: false`.
 
 ## Troubleshooting
 

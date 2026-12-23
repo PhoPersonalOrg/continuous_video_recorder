@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QMetaObject, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QFont, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -353,6 +354,8 @@ class RecordingGroupWindow(QMainWindow):
         )
         self._all_logs_expanded = False
         self._shortcuts: List[QShortcut] = []
+        self._smart_start_box: Optional[QMessageBox] = None
+        self._tray_exit_box: Optional[QMessageBox] = None
 
         self._quit_signal.connect(self._on_quit_signal)
 
@@ -557,6 +560,40 @@ class RecordingGroupWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def prompt_tray_exit(self) -> str:
+        """Ask whether tray Exit should stop recording or quit the app."""
+        def _store(box: QMessageBox) -> None:
+            self._tray_exit_box = box
+
+        try:
+            return prompt_tray_exit_dialog(on_created=_store)
+        finally:
+            self._tray_exit_box = None
+
+    def dismiss_tray_exit_prompt(self) -> None:
+        box = self._tray_exit_box
+        if box is None:
+            return
+        app = QApplication.instance()
+        if app is not None and QThread.currentThread() is not app.thread():
+            QMetaObject.invokeMethod(box, "reject", Qt.ConnectionType.QueuedConnection)
+            return
+        box.reject()
+
+    def show_smart_start_notice(self, message: str) -> None:
+        """Show a non-modal always-on-top notice that recording is about to start."""
+        box = QMessageBox()
+        box.setWindowTitle("Starting recording")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setModal(False)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self._smart_start_box = box
+        box.show()
+        box.raise_()
+        box.activateWindow()
+
     def prepare_for_shutdown(self) -> None:
         self._shutting_down = True
         self._timer.stop()
@@ -641,9 +678,32 @@ class RecordingGroupWindow(QMainWindow):
         self.hide()
 
 
+def prompt_tray_exit_dialog(
+    on_created: Optional[Callable[[QMessageBox], None]] = None,
+) -> str:
+    """Show the tray Exit choice dialog and return `stop`, `exit`, or `cancel`."""
+    box = QMessageBox()
+    box.setWindowTitle("Exit Application")
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setText("Recording is still running. Stop recording instead of exiting the app?")
+    stop_btn = box.addButton("Stop Recording", QMessageBox.ButtonRole.AcceptRole)
+    exit_btn = box.addButton("Exit App", QMessageBox.ButtonRole.DestructiveRole)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    if on_created is not None:
+        on_created(box)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is stop_btn:
+        return "stop"
+    if clicked is exit_btn:
+        return "exit"
+    return "cancel"
+
+
 def run_group_window_event_loop(manager: "RecordingGroupManager") -> None:
     """Create `RecordingGroupWindow`, bind it to `manager`, and execute the Qt event loop."""
     app = ensure_qapplication()
+    manager._session_watcher.bind_qt()
     win = RecordingGroupWindow(manager, run_async_actions=True)
     manager.window = win
     if manager.show_window_on_start:

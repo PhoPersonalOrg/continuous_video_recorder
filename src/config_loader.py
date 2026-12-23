@@ -354,6 +354,10 @@ class ConfigLoader:
             "window_enabled": True,
             "show_window_on_start": True,
             "hide_console_on_start": True,
+            "smart_recording_start": {
+                "enabled": True,
+                "idle_hours": 4,
+            },
             "sources": [],
         },
         "tray": {
@@ -436,6 +440,16 @@ class ConfigLoader:
         group["window_enabled"] = bool(group.get("window_enabled", True))
         group["show_window_on_start"] = bool(group.get("show_window_on_start", True))
         group["hide_console_on_start"] = bool(group.get("hide_console_on_start", True))
+        smart_cfg = group.get("smart_recording_start") or {}
+        if not isinstance(smart_cfg, dict):
+            raise ValueError("group.smart_recording_start must be a mapping")
+        idle_hours = float(smart_cfg.get("idle_hours", 4))
+        if idle_hours <= 0:
+            raise ValueError("group.smart_recording_start.idle_hours must be > 0")
+        group["smart_recording_start"] = {
+            "enabled": bool(smart_cfg.get("enabled", True)),
+            "idle_hours": idle_hours,
+        }
 
         tray_cfg = group_cfg.get("tray", {}) or {}
         assert isinstance(tray_cfg.get("enabled", True), bool)

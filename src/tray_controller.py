@@ -615,6 +615,7 @@ class TraySourceSpec:
     has_error: Callable[[], bool] = lambda: False
     state_summary: Callable[[], str] = lambda: "Idle"
     supports_preview: Callable[[], bool] = lambda: False
+    stop_with_group: bool = True
 
 
 def format_group_tooltip(group_label: str, sources: Sequence[TraySourceSpec]) -> str:
@@ -783,7 +784,9 @@ class GroupTrayController:
                 item(
                     "Stop All Recordings",
                     self._on_stop_all,
-                    enabled=lambda _m: any(s.is_recording() for s in self._sources),
+                    enabled=lambda _m: any(
+                        s.stop_with_group and s.is_recording() for s in self._sources
+                    ),
                 ),
                 item("Exit Application", self._on_exit),
             ]

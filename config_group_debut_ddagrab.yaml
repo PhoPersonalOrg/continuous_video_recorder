@@ -8,6 +8,9 @@ group:
   window_enabled: true
   show_window_on_start: true
   hide_console_on_start: true  # hide PowerShell/CMD launch console into system tray on start
+  smart_recording_start:
+    enabled: true
+    idle_hours: 4              # return_to_computer after this many hours without interaction events
 
   sources:
     - id: desktop_ddagrab

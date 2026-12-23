@@ -18,6 +18,7 @@ import pytest
 from src.config_loader import ConfigLoader
 from src.ddagrab_recorder import DDAGrabConfig, DDAGrabRecorder
 from src.group_window import RecordingGroupWindow, ensure_qapplication
+from src.interaction_events import InteractionEvent
 from src.recording_group import (
     DShowManagedSource,
     ManagedRecordingSource,
@@ -26,6 +27,7 @@ from src.recording_group import (
     SourceStatusSnapshot,
 )
 from src.source_singleton import SourceAlreadyLockedError, acquire_sources_all_or_nothing
+from src.return_to_computer import ReturnToComputerDetector
 from src.tray_controller import (
     ConsoleWindowController,
     GroupTrayAction,
@@ -126,6 +128,15 @@ class _FakeManagedSource(ManagedRecordingSource):
         self._preview_on = False
         self.split_count = 0
         self.open_folder_count = 0
+        self._event_listener = None
+
+    def set_event_listener(self, listener) -> None:  # noqa: ANN001
+        self._event_listener = listener
+
+    def emit_event(self, event: InteractionEvent) -> None:
+        listener = self._event_listener
+        if self._recording and listener is not None:
+            listener(event)
 
     def supports_preview(self) -> bool:
         return self._supports_prev
@@ -207,6 +218,8 @@ def test_load_group_config_and_build_from_sources():
     grp = ConfigLoader.load_group_config(REPO_ROOT / "config_group_debut_ddagrab.yaml")
     assert grp["group"]["name"] == "Desktop + Debut + Interaction"
     assert grp["group"]["hide_console_on_start"] is True
+    assert grp["group"]["smart_recording_start"]["enabled"] is True
+    assert grp["group"]["smart_recording_start"]["idle_hours"] == 4
     sources = grp["group"]["sources"]
     assert len(sources) == 3
     assert sources[0]["id"] == "desktop_ddagrab"
@@ -330,6 +343,66 @@ def test_group_tray_controller_badge_tooltip_and_actions():
     assert stop_idx == exit_idx - 1
 
 
+def test_return_to_computer_detector_idle_gap():
+    detector = ReturnToComputerDetector(4 * 3600, started_at=1_000.0)
+    assert detector.observe(1_000.0 + 3 * 3600) is False
+    assert detector.observe(1_000.0 + 3 * 3600 + 60) is False
+    assert detector.observe(1_000.0 + 3 * 3600 + 60 + 4 * 3600) is True
+    assert detector.last_gap_seconds == 4 * 3600
+    assert detector.observe(1_000.0 + 3 * 3600 + 60 + 4 * 3600 + 5) is False
+
+
+def test_tray_stop_all_disabled_when_only_interaction_is_recording():
+    rec_flags = {"desktop": False, "interaction": True}
+    specs = [
+        TraySourceSpec(
+            source_id="desktop",
+            label="Desktop",
+            is_recording=lambda: rec_flags["desktop"],
+            stop_with_group=True,
+        ),
+        TraySourceSpec(
+            source_id="interaction",
+            label="Interaction Events",
+            is_recording=lambda: rec_flags["interaction"],
+            stop_with_group=False,
+        ),
+    ]
+    tray_cfg = TrayConfig(enabled=True, indicator_shape="hexagon", indicator_color="#00BFFF")
+    ctrl = GroupTrayController(tray_cfg, specs, window_enabled=True)
+    menu = ctrl._build_menu()
+    stop_item = next(
+        entry for entry in menu.items if str(getattr(entry, "text", entry)) == "Stop All Recordings"
+    )
+    enabled = stop_item.enabled(stop_item) if callable(stop_item.enabled) else stop_item.enabled
+    assert bool(enabled) is False
+
+    rec_flags["desktop"] = True
+    menu = ctrl._build_menu()
+    stop_item = next(
+        entry for entry in menu.items if str(getattr(entry, "text", entry)) == "Stop All Recordings"
+    )
+    enabled = stop_item.enabled(stop_item) if callable(stop_item.enabled) else stop_item.enabled
+    assert bool(enabled) is True
+
+
+def _make_three_source_group_dict(tmp_path: Path) -> Dict[str, Any]:
+    group_cfg = _make_two_source_group_dict(tmp_path)
+    interaction_cfg = ConfigLoader.load_config(REPO_ROOT / "config_interaction.yaml")
+    group_cfg["group"]["sources"].append(
+        {
+            "id": "interaction",
+            "label": "Interaction Events",
+            "enabled": True,
+            "restart_on_error": True,
+            "config_path": None,
+            "resolved_config": interaction_cfg,
+        }
+    )
+    group_cfg["group"]["smart_recording_start"] = {"enabled": True, "idle_hours": 4}
+    return group_cfg
+
+
 def _make_two_source_group_dict(tmp_path: Path) -> Dict[str, Any]:
     dda_cfg = ConfigLoader.load_config(REPO_ROOT / "config_ddagrab_desktop.yaml")
     debut_cfg = ConfigLoader.load_config(REPO_ROOT / "config_webcam_debut.yaml")
@@ -437,6 +510,204 @@ def test_recording_group_manager_lifecycle_and_lock_retention_on_stop_source(tmp
         namespace=ns,
     )
     check.release()
+
+
+def _interaction_event(event_type: str, wall_clock_unix: float) -> InteractionEvent:
+    return InteractionEvent(
+        event_type=event_type,
+        summary=event_type,
+        wall_clock_unix=wall_clock_unix,
+    )
+
+
+def test_stop_all_keeps_interaction_recording_and_return_starts_other_sources(tmp_path: Path):
+    ns = _unique_ns()
+    group_cfg = _make_three_source_group_dict(tmp_path)
+    notices: List[str] = []
+
+    def _factory(spec: Mapping[str, Any]) -> ManagedRecordingSource:
+        sid = str(spec["id"])
+        backend = {
+            "desktop": "ddagrab",
+            "debut": "dshow_av",
+            "interaction": "interaction",
+        }[sid]
+        return _FakeManagedSource(
+            source_id=sid,
+            label=str(spec["label"]),
+            backend=backend,
+            config=dict(spec["resolved_config"]),
+            output_dir=tmp_path / sid,
+        )
+
+    mgr = RecordingGroupManager(
+        group_cfg,
+        lock_namespace=ns,
+        source_factory=_factory,
+        poll_console=False,
+        smart_start_notifier=notices.append,
+    )
+    assert mgr.start(resolve_dshow_locks=False) is True
+    try:
+        mgr.stop_all()
+        assert mgr.get_source("desktop").is_recording() is False
+        assert mgr.get_source("debut").is_recording() is False
+        assert mgr.get_source("interaction").is_recording() is True
+
+        interaction = mgr.get_source("interaction")
+        assert isinstance(interaction, _FakeManagedSource)
+        now = time.time()
+        interaction.emit_event(_interaction_event("focus_changed", now + 60))
+        mgr.process_pending_events()
+        assert notices == []
+        assert mgr.get_source("desktop").is_recording() is False
+
+        interaction.emit_event(_interaction_event("session_start", now + 60 + 4 * 3600))
+        mgr.process_pending_events()
+        assert notices == []
+
+        interaction.emit_event(_interaction_event("focus_changed", now + 60 + 4 * 3600 + 1))
+        mgr.process_pending_events()
+        assert len(notices) == 1
+        assert "Starting recording for:" in notices[0]
+        assert mgr.get_source("desktop").is_recording() is True
+        assert mgr.get_source("debut").is_recording() is True
+        assert mgr.get_source("interaction").is_recording() is True
+        assert mgr.shutdown_requested is False
+
+        with pytest.raises(SourceAlreadyLockedError):
+            acquire_sources_all_or_nothing(
+                ["ddagrab:monitor_0", "camera:hd_pro_webcam_c920", "interaction:desktop"],
+                program="standalone-after-smart-start",
+                namespace=ns,
+            )
+    finally:
+        mgr.shutdown()
+
+
+def test_return_to_computer_does_nothing_when_all_sources_recording(tmp_path: Path):
+    ns = _unique_ns()
+    group_cfg = _make_three_source_group_dict(tmp_path)
+    notices: List[str] = []
+
+    def _factory(spec: Mapping[str, Any]) -> ManagedRecordingSource:
+        sid = str(spec["id"])
+        backend = {
+            "desktop": "ddagrab",
+            "debut": "dshow_av",
+            "interaction": "interaction",
+        }[sid]
+        return _FakeManagedSource(
+            source_id=sid,
+            label=str(spec["label"]),
+            backend=backend,
+            config=dict(spec["resolved_config"]),
+            output_dir=tmp_path / sid,
+        )
+
+    mgr = RecordingGroupManager(
+        group_cfg,
+        lock_namespace=ns,
+        source_factory=_factory,
+        poll_console=False,
+        smart_start_notifier=notices.append,
+    )
+    assert mgr.start(resolve_dshow_locks=False) is True
+    try:
+        interaction = mgr.get_source("interaction")
+        assert isinstance(interaction, _FakeManagedSource)
+        interaction.emit_event(_interaction_event("focus_changed", time.time() + 4 * 3600 + 5))
+        mgr.process_pending_events()
+        assert notices == []
+        assert all(src.is_recording() for src in mgr.sources)
+    finally:
+        mgr.shutdown()
+
+
+def _start_prompt_test_manager(
+    tmp_path: Path,
+    prompt_choice: str,
+    prompt_calls: List[str],
+) -> RecordingGroupManager:
+    group_cfg = _make_two_source_group_dict(tmp_path)
+
+    def _factory(spec: Mapping[str, Any]) -> ManagedRecordingSource:
+        sid = str(spec["id"])
+        backend = "ddagrab" if sid == "desktop" else "dshow_av"
+        return _FakeManagedSource(
+            source_id=sid,
+            label=str(spec["label"]),
+            backend=backend,
+            config=dict(spec["resolved_config"]),
+            output_dir=tmp_path / sid,
+        )
+
+    def _prompt() -> str:
+        prompt_calls.append("prompt")
+        return prompt_choice
+
+    mgr = RecordingGroupManager(
+        group_cfg,
+        lock_namespace=_unique_ns(),
+        source_factory=_factory,
+        poll_console=False,
+        tray_exit_prompt=_prompt,
+    )
+    assert mgr.start(resolve_dshow_locks=False) is True
+    return mgr
+
+
+def test_tray_exit_prompt_stop_recording_keeps_process_alive(tmp_path: Path):
+    prompt_calls: List[str] = []
+    mgr = _start_prompt_test_manager(tmp_path, "stop", prompt_calls)
+    try:
+        mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.EXIT))
+        assert prompt_calls == ["prompt"]
+        assert mgr.get_source("desktop").is_recording() is False
+        assert mgr.get_source("debut").is_recording() is False
+        assert mgr.shutdown_requested is False
+    finally:
+        mgr.shutdown()
+
+
+def test_tray_exit_prompt_exit_app_requests_shutdown(tmp_path: Path):
+    prompt_calls: List[str] = []
+    mgr = _start_prompt_test_manager(tmp_path, "exit", prompt_calls)
+    try:
+        mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.EXIT))
+        assert prompt_calls == ["prompt"]
+        assert mgr.shutdown_requested is True
+        assert mgr.get_source("desktop").is_recording() is True
+    finally:
+        mgr.shutdown()
+
+
+def test_tray_exit_skips_prompt_when_recording_already_stopped(tmp_path: Path):
+    prompt_calls: List[str] = []
+    mgr = _start_prompt_test_manager(tmp_path, "stop", prompt_calls)
+    try:
+        mgr.stop_all()
+        mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.EXIT))
+        assert prompt_calls == []
+        assert mgr.shutdown_requested is True
+    finally:
+        mgr.shutdown()
+
+
+def test_session_end_skips_tray_exit_prompt_and_requests_shutdown(tmp_path: Path):
+    prompt_calls: List[str] = []
+    mgr = _start_prompt_test_manager(tmp_path, "stop", prompt_calls)
+    try:
+        mgr.notify_session_end()
+        assert mgr.session_ending is True
+        assert mgr.shutdown_requested is True
+        mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.EXIT))
+        assert prompt_calls == []
+        assert mgr.get_source("desktop").is_recording() is True
+    finally:
+        mgr.shutdown()
+        assert mgr.get_source("desktop").is_recording() is False
+        assert mgr.get_source("debut").is_recording() is False
 
 
 def test_dshow_managed_source_isolates_unexpected_ffmpeg_exit(tmp_path: Path):
