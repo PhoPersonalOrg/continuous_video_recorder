@@ -26,3 +26,4 @@ ddagrab:
   retention_max_gb: null     # Optional max total GiB before deleting oldest .mkv segments
   retention_max_days: null   # Optional max segment age in days before deleting oldest .mkv segments
   process_priority: below_normal   # below_normal | idle | normal
+  low_disk_warn_gb: 20

@@ -12,6 +12,8 @@ from src.camera_manager import CameraManager
 from src.lsl_trigger import LSLTrigger
 from src.recorder import VideoRecorder
 from src.tray_controller import TrayAction, TrayController, create_tray_controller
+from src.disk_space import DiskSpaceMonitor, low_disk_warn_gb_from_config, show_low_disk_warning
+from src.runtime_guards import RuntimeGuards
 from src.utils import reveal_in_file_manager
 
 logger = logging.getLogger(__name__)
@@ -133,6 +135,11 @@ class UsbContinuousRecorder:
         self._external_actions: queue.Queue[str] = queue.Queue()
         self.shutdown_requested = False
         self._shutdown_done = False
+        self._runtime_guards = RuntimeGuards(self.shutdown, name="usb-continuous")
+        self._disk_monitor = DiskSpaceMonitor(
+            threshold_gb=low_disk_warn_gb_from_config(config)
+        )
+        self._last_disk_check = 0.0
 
     def request_split(self) -> None:
         """Enqueue a thread-safe manual split request to be executed on the recorder loop thread."""
@@ -332,10 +339,14 @@ class UsbContinuousRecorder:
         else:
             self.tray = None
 
+        self._runtime_guards.install()
+        self._check_low_disk_space(force=True)
+
         try:
             while not self.shutdown_requested:
                 loop_start = time.time()
                 self._drain_tray_actions()
+                self._check_low_disk_space()
                 if self.shutdown_requested:
                     break
                 if not self.camera_manager.check_usb_connection(camera_id):
@@ -373,6 +384,7 @@ class UsbContinuousRecorder:
             ## END while not self.shutdown_requested....
 
         finally:
+            self._runtime_guards.uninstall()
             self.shutdown()
 
 
@@ -401,3 +413,9 @@ class UsbContinuousRecorder:
             self.camera_manager.shutdown()
             self.camera_manager = None
         logger.info("UsbContinuousRecorder shutdown complete")
+
+    def _check_low_disk_space(self, *, force: bool = False) -> None:
+        output_dir = Path(self.config.get("storage", {}).get("output_dir", "."))
+        for warning in self._disk_monitor.check([output_dir], force=force):
+            show_low_disk_warning(warning.message())
+        ## END for warning in self._disk_monitor.check(...)....

@@ -38,6 +38,8 @@ from src.dshow_recorder import DirectShowAVRecorder
 from src.lsl_trigger import LSLTrigger
 from src.source_singleton import SourceAlreadyLockedError, SourceSingletonGuard, acquire_config_locks
 from src.timing_sidecar import read_sidecar, sidecar_path_for
+from src.disk_space import DiskSpaceMonitor, low_disk_warn_gb_from_config, show_low_disk_warning
+from src.runtime_guards import RuntimeGuards
 from src.tray_controller import TrayAction, TrayController, create_tray_controller
 from src.utils import reveal_in_file_manager
 
@@ -244,7 +246,7 @@ def _fail_recording(message: str, exit_code: int = 1, finalize_rc: Optional[int]
     sys.exit(exit_code)
 
 
-def _graceful_shutdown(reason: str = "shutdown") -> None:
+def _finalize_debut(reason: str = "shutdown") -> None:
     global _shutdown_requested, recording_active
     if _shutdown_requested:
         return
@@ -268,6 +270,10 @@ def _graceful_shutdown(reason: str = "shutdown") -> None:
     _stop_tray()
     _release_source_lock()
     print("Shutdown complete")
+
+
+def _graceful_shutdown(reason: str = "shutdown") -> None:
+    _finalize_debut(reason)
     sys.exit(0)
 
 
@@ -355,6 +361,13 @@ def main():
         "'o' to reveal the active file; Ctrl+C or tray Exit to stop\n"
     )
     logger.info("Recording loop started (stall timeout %.0fs)", STALL_TIMEOUT_S)
+    guards = RuntimeGuards(lambda: _finalize_debut("runtime_guard"), name="debut-example")
+    guards.install()
+    disk_monitor = DiskSpaceMonitor(threshold_gb=low_disk_warn_gb_from_config(config))
+    for warning in disk_monitor.check([Path(output_dir)], force=True):
+        show_low_disk_warning(warning.message())
+    ## END for warning in disk_monitor.check(...)....
+    last_disk_check = time.monotonic()
     poll_interval = 0.5
     last_heartbeat = time.monotonic()
     last_size: Optional[int] = None
@@ -411,6 +424,12 @@ def main():
             )
             last_heartbeat = now
 
+        if now - last_disk_check >= 60.0:
+            for warning in disk_monitor.check([Path(output_dir)]):
+                show_low_disk_warning(warning.message())
+            ## END for warning in disk_monitor.check([Path(output_dir)])....
+            last_disk_check = now
+
         if tray_controller is not None:
             for action in tray_controller.drain_actions():
                 if action == TrayAction.EXIT:
@@ -447,6 +466,9 @@ def main():
 
         time.sleep(poll_interval)
     ## END while not _shutdown_requested
+
+    guards.uninstall()
+    _finalize_debut("loop_exit")
 
 
 if __name__ == "__main__":

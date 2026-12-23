@@ -356,6 +356,7 @@ class RecordingGroupWindow(QMainWindow):
         self._shortcuts: List[QShortcut] = []
         self._smart_start_box: Optional[QMessageBox] = None
         self._tray_exit_box: Optional[QMessageBox] = None
+        self._low_disk_box: Optional[QMessageBox] = None
 
         self._quit_signal.connect(self._on_quit_signal)
 
@@ -407,6 +408,15 @@ class RecordingGroupWindow(QMainWindow):
         title_bar.addWidget(self.aggregate_badge)
         title_bar.addStretch(1)
         outer.addLayout(title_bar)
+
+        self.low_disk_banner = QLabel("")
+        self.low_disk_banner.setWordWrap(True)
+        self.low_disk_banner.setVisible(False)
+        self.low_disk_banner.setStyleSheet(
+            "background-color: #6e1f28; color: #ffffff; font-weight: bold;"
+            " border-radius: 5px; padding: 6px 10px;"
+        )
+        outer.addWidget(self.low_disk_banner)
 
         # Global toolbar on its own row
         top_bar = QHBoxLayout()
@@ -580,6 +590,24 @@ class RecordingGroupWindow(QMainWindow):
             return
         box.reject()
 
+    def set_low_disk_banner(self, message: str) -> None:
+        text = (message or "").strip()
+        self.low_disk_banner.setText(text)
+        self.low_disk_banner.setVisible(bool(text))
+
+    def show_low_disk_notice(self, message: str) -> None:
+        box = QMessageBox()
+        box.setWindowTitle("Low disk space")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setModal(False)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self._low_disk_box = box
+        box.show()
+        box.raise_()
+        box.activateWindow()
+
     def show_smart_start_notice(self, message: str) -> None:
         """Show a non-modal always-on-top notice that recording is about to start."""
         box = QMessageBox()
@@ -647,6 +675,7 @@ class RecordingGroupWindow(QMainWindow):
         self.console_btn.setText(
             "Hide Console (C)" if self.manager.is_console_visible() else "Show Console (C)"
         )
+        self.set_low_disk_banner(getattr(self.manager, "low_disk_warning_text", ""))
 
         for snap in snaps:
             card = self.cards.get(snap.source_id)
@@ -703,7 +732,7 @@ def prompt_tray_exit_dialog(
 def run_group_window_event_loop(manager: "RecordingGroupManager") -> None:
     """Create `RecordingGroupWindow`, bind it to `manager`, and execute the Qt event loop."""
     app = ensure_qapplication()
-    manager._session_watcher.bind_qt()
+    manager._runtime_guards.bind_qt()
     win = RecordingGroupWindow(manager, run_async_actions=True)
     manager.window = win
     if manager.show_window_on_start:

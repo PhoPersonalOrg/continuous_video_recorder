@@ -19,8 +19,14 @@ from src.ddagrab_recorder import DDAGrabRecorder, ExponentialBackoff
 from src.dshow_recorder import DirectShowAVRecorder
 from src.interaction_recorder import InteractionRecorder
 from src.lsl_trigger import LSLTrigger
+from src.disk_space import (
+    DiskSpaceMonitor,
+    collect_output_dirs,
+    low_disk_warn_gb_from_config,
+    show_low_disk_warning,
+)
 from src.return_to_computer import ReturnToComputerDetector
-from src.session_end import SessionEndWatcher
+from src.runtime_guards import RuntimeGuards
 from src.source_singleton import (
     SourceSingletonGuard,
     acquire_sources_all_or_nothing,
@@ -1209,6 +1215,8 @@ class RecordingGroupManager:
         poll_console: bool = True,
         smart_start_notifier: Optional[Callable[[str], None]] = None,
         tray_exit_prompt: Optional[Callable[[], str]] = None,
+        disk_usage=None,
+        low_disk_notifier: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.group_config = group_config
         self.group_config_path = group_config_path
@@ -1253,8 +1261,15 @@ class RecordingGroupManager:
         self._return_detector: Optional[ReturnToComputerDetector] = None
         self._pending_return_idle_hours: Optional[float] = None
         self._return_lock = threading.Lock()
-        self._session_watcher = SessionEndWatcher(self._on_session_end)
+        self._runtime_guards = RuntimeGuards(self.shutdown, name="recording-group")
         self._tray_exit_dialog: Any = None
+        self.low_disk_warn_gb = low_disk_warn_gb_from_config(group_config)
+        monitor_kwargs = {"threshold_gb": self.low_disk_warn_gb}
+        if disk_usage is not None:
+            monitor_kwargs["disk_usage"] = disk_usage
+        self._disk_monitor = DiskSpaceMonitor(**monitor_kwargs)
+        self._low_disk_notifier = low_disk_notifier
+        self.low_disk_warning_text = ""
 
         # Background worker queue so GUI/tray clicks never block on FFmpeg process flushes.
         self._bg_queue: queue.Queue[Optional[Callable[[], None]]] = queue.Queue()
@@ -1383,7 +1398,8 @@ class RecordingGroupManager:
             self.hide_console()
 
         self._setup_smart_recording_start()
-        self._session_watcher.start()
+        self._runtime_guards.install()
+        self._check_low_disk_space(force=True)
         return True
 
     # ---- Group & Per-Source Control Operations ----
@@ -1582,14 +1598,11 @@ class RecordingGroupManager:
 
     @property
     def session_ending(self) -> bool:
-        return self._session_watcher.session_ending
+        return self._runtime_guards.session_ending
 
     def notify_session_end(self) -> None:
         """Treat the process as shutting down with the Windows session; skip prompts."""
-        self._session_watcher.notify_session_end()
-
-    def _on_session_end(self) -> None:
-        self.request_exit()
+        self._runtime_guards.notify_session_end()
 
     def _any_stoppable_recording(self) -> bool:
         return any(
@@ -1627,7 +1640,7 @@ class RecordingGroupManager:
             self.logger.exception("Unable to show tray exit prompt; exiting")
             return "exit"
         ensure_qapplication()
-        self._session_watcher.bind_qt()
+        self._runtime_guards.bind_qt()
 
         def _store(dialog: Any) -> None:
             self._tray_exit_dialog = dialog
@@ -1841,10 +1854,11 @@ class RecordingGroupManager:
                 self.toggle_window()
 
         self._maybe_handle_return_to_computer(async_source_ops=async_source_ops)
+        self._check_low_disk_space()
 
     def run(self) -> int:
         """Start group, run PyQt6 status window (or headless loop if `--no-window`), and shut down cleanly."""
-        setup_signal_handlers(self.request_exit)
+        setup_signal_handlers(self.shutdown)
         if not self.start():
             return 1
 
@@ -1882,7 +1896,7 @@ class RecordingGroupManager:
         self._bg_worker = None
 
         try:
-            self._session_watcher.stop()
+            self._runtime_guards.uninstall()
         except Exception:
             pass
 
@@ -1890,6 +1904,7 @@ class RecordingGroupManager:
             try:
                 self.window.prepare_for_shutdown()
                 self.window.close()
+                self.window.request_quit_app()
             except Exception:
                 pass
             self.window = None
@@ -1923,3 +1938,38 @@ class RecordingGroupManager:
             self._singleton_guard = None
 
         self.logger.info("RecordingGroupManager '%s' shutdown complete.", self.group_name)
+
+    def _recording_output_dirs(self) -> List[Path]:
+        return collect_output_dirs(src.get_output_dir() for src in self._sources_list)
+
+    def _check_low_disk_space(self, *, force: bool = False) -> None:
+        warnings = self._disk_monitor.check(self._recording_output_dirs(), force=force)
+        if self._disk_monitor.active_warnings:
+            self.low_disk_warning_text = self._disk_monitor.active_warnings[0].message()
+        else:
+            self.low_disk_warning_text = ""
+        for warning in warnings:
+            self._show_low_disk_warning(warning.message())
+        ## END for warning in warnings....
+
+        win = self.window
+        if win is not None and hasattr(win, "set_low_disk_banner"):
+            try:
+                win.set_low_disk_banner(self.low_disk_warning_text)
+            except Exception:
+                pass
+
+    def _show_low_disk_warning(self, message: str) -> None:
+        self.logger.error("%s", message)
+        notifier = self._low_disk_notifier
+        if notifier is not None:
+            notifier(message)
+            return
+        win = self.window
+        if win is not None and hasattr(win, "show_low_disk_notice"):
+            try:
+                win.show_low_disk_notice(message)
+                return
+            except Exception:
+                self.logger.exception("Failed to show low disk notice in status window")
+        show_low_disk_warning(message)

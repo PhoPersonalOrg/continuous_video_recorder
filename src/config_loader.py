@@ -53,6 +53,7 @@ class ConfigLoader:
             "audio_device": None,
             "audio_sample_rate": 44100,
             "audio_channels": 2,
+            "low_disk_warn_gb": 20,
         },
         "webcam": {
             "device_index": 0,  # Legacy single camera support
@@ -104,9 +105,11 @@ class ConfigLoader:
             "retention_max_gb": None,
             "retention_max_days": None,
             "process_priority": "below_normal",
+            "low_disk_warn_gb": 20,
         },
         "interaction": {
             "output_dir": "./interaction_logs",
+            "low_disk_warn_gb": 20,
             "write_text_log": True,
             "write_jsonl": True,
             "filename_pattern": "interaction_%Y-%m-%d_%H-%M-%S",
@@ -358,6 +361,7 @@ class ConfigLoader:
                 "enabled": True,
                 "idle_hours": 4,
             },
+            "low_disk_warn_gb": 20,
             "sources": [],
         },
         "tray": {
@@ -450,6 +454,10 @@ class ConfigLoader:
             "enabled": bool(smart_cfg.get("enabled", True)),
             "idle_hours": idle_hours,
         }
+        low_disk_gb = float(group.get("low_disk_warn_gb", 20))
+        if low_disk_gb <= 0:
+            raise ValueError("group.low_disk_warn_gb must be > 0")
+        group["low_disk_warn_gb"] = low_disk_gb
 
         tray_cfg = group_cfg.get("tray", {}) or {}
         assert isinstance(tray_cfg.get("enabled", True), bool)

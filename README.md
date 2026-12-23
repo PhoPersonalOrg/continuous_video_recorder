@@ -430,6 +430,8 @@ Both `recording-group` and standalone launchers (`debut-example`, `ddagrab-deskt
 - Stopping an individual source from the tray or status window retains its singleton lock until the group exits, and Windows automatically releases kernel mutexes if a process crashes.
 - Tray **Stop All Recordings** stops video/desktop modalities and leaves the interaction source recording so window-change events continue. After **4 hours** without interaction (`group.smart_recording_start.idle_hours`), the next interaction event is treated as `return_to_computer`. If any modality is stopped, a popup says recording will start and the stopped sources are started automatically.
 - Tray **Exit Application** asks **Stop Recording** or **Exit App** while video/desktop recording is active. If recording is already stopped, Exit quits immediately. Windows shutdown or logoff skips the prompt and finalizes recordings so files close and shutdown is not delayed. Status-window **Stop All & Exit**, `Ctrl+Q`, and `Ctrl+C` still exit directly.
+- Crash, unhandled exceptions, `Ctrl+C`/`SIGTERM`, and Windows session end all call the same idempotent shutdown path so open segments and sidecars are finalized when the process is still alive. Hard kills and power loss still rely on crash-safe `.mkv` segments.
+- If any recording volume has less than **20 GB** free (`group.low_disk_warn_gb` / `storage.low_disk_warn_gb` / `ddagrab.low_disk_warn_gb`), the app shows a warning and **keeps recording**. Warnings are deduplicated per drive and repeat about every 15 minutes while space stays low.
 
 ### Group Status Window & Keyboard Shortcuts
 

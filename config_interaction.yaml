@@ -7,6 +7,7 @@ capture:
 
 interaction:
   output_dir: ./interaction_logs
+  low_disk_warn_gb: 20
   write_text_log: true
   write_jsonl: true
   filename_pattern: "interaction_%Y-%m-%d_%H-%M-%S"

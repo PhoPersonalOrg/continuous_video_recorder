@@ -46,7 +46,6 @@ def signal_handler(_sig: int, _frame: object) -> None:
         source_lock.release()
         source_lock = None
     print("Shutdown complete")
-    sys.exit(0)
 
 
 _ = signal.signal(signal.SIGINT, signal_handler)

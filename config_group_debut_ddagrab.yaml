@@ -11,6 +11,7 @@ group:
   smart_recording_start:
     enabled: true
     idle_hours: 4              # return_to_computer after this many hours without interaction events
+  low_disk_warn_gb: 20         # warn when any recording volume has less than this many GB free
 
   sources:
     - id: desktop_ddagrab

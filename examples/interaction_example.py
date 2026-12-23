@@ -19,6 +19,8 @@ from typing import List, Optional
 from src.config_loader import ConfigLoader
 from src.interaction_recorder import InteractionRecorder
 from src.source_singleton import SourceAlreadyLockedError, acquire_config_locks
+from src.disk_space import DiskSpaceMonitor, low_disk_warn_gb_from_config, show_low_disk_warning
+from src.runtime_guards import RuntimeGuards
 from src.utils import setup_logging, setup_signal_handlers
 
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config_interaction.yaml"
@@ -95,10 +97,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         source_lock.release()
 
     setup_signal_handlers(_on_shutdown)
+    guards = RuntimeGuards(_on_shutdown, name="interaction-events")
+    disk_monitor = DiskSpaceMonitor(threshold_gb=low_disk_warn_gb_from_config(config))
 
     try:
         recorder.start()
+        guards.install()
         log.info("Interaction recorder running; writing to %s", out_dir)
+        for warning in disk_monitor.check([Path(out_dir)], force=True):
+            show_low_disk_warning(warning.message())
+        ## END for warning in disk_monitor.check(...)....
         while not shutdown_event.wait(timeout=60.0):
             snap = recorder.status()
             log.info(
@@ -107,12 +115,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 snap["segment_index"],
                 snap.get("current_text_path") or snap.get("current_jsonl_path"),
             )
+            for warning in disk_monitor.check([Path(out_dir)]):
+                show_low_disk_warning(warning.message())
+            ## END for warning in disk_monitor.check([Path(out_dir)])....
     except Exception as exc:
         log.error("Failed to run interaction recorder: %s", exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         source_lock.release()
         return 1
     finally:
+        guards.uninstall()
         recorder.stop()
         source_lock.release()
 

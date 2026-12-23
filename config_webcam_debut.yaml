@@ -23,6 +23,7 @@ storage:
   audio_enabled: true
   # Must match exact DirectShow name: ffmpeg -list_devices true -f dshow -i dummy
   audio_device: "Microphone (HD Pro Webcam C920)"
+  low_disk_warn_gb: 20
 
 capture:
   backend: "dshow_av"

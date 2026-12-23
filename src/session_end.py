@@ -36,6 +36,7 @@ class SessionEndWatcher:
         self._qt_bound = False
         self._class_name: Optional[str] = None
         self._hinstance: Any = None
+        self._shutdown_block_reason: Optional[str] = None
 
     @property
     def session_ending(self) -> bool:
@@ -67,6 +68,28 @@ class SessionEndWatcher:
         except Exception:
             logger.exception("Failed to start session-end message window")
         self.bind_qt()
+
+    def block_shutdown(self, reason: str) -> None:
+        self._shutdown_block_reason = reason
+        hwnd = self._hwnd
+        user32 = self._user32
+        if sys.platform != "win32" or not hwnd or user32 is None:
+            return
+        try:
+            user32.ShutdownBlockReasonCreate(hwnd, reason)
+        except Exception:
+            logger.debug("ShutdownBlockReasonCreate failed", exc_info=True)
+
+    def unblock_shutdown(self) -> None:
+        hwnd = self._hwnd
+        user32 = self._user32
+        self._shutdown_block_reason = None
+        if sys.platform != "win32" or not hwnd or user32 is None:
+            return
+        try:
+            user32.ShutdownBlockReasonDestroy(hwnd)
+        except Exception:
+            logger.debug("ShutdownBlockReasonDestroy failed", exc_info=True)
 
     def bind_qt(self) -> None:
         if self._qt_bound:
@@ -203,6 +226,10 @@ class SessionEndWatcher:
             wintypes.LPARAM,
         ]
         user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        user32.ShutdownBlockReasonCreate.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+        user32.ShutdownBlockReasonCreate.restype = wintypes.BOOL
+        user32.ShutdownBlockReasonDestroy.argtypes = [wintypes.HWND]
+        user32.ShutdownBlockReasonDestroy.restype = wintypes.BOOL
         kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
 

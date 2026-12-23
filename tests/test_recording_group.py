@@ -15,6 +15,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
+from src.disk_space import DiskSpaceMonitor
+
+_PLENTY_FREE = (500 * 1024 ** 3, 100 * 1024 ** 3, 400 * 1024 ** 3)
+
+
+@pytest.fixture(autouse=True)
+def _plenty_of_disk_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_init = DiskSpaceMonitor.__init__
+
+    def _init(self, **kwargs):  # noqa: ANN001
+        kwargs.setdefault("disk_usage", lambda _p: _PLENTY_FREE)
+        original_init(self, **kwargs)
+
+    monkeypatch.setattr(DiskSpaceMonitor, "__init__", _init)
+
 from src.config_loader import ConfigLoader
 from src.ddagrab_recorder import DDAGrabConfig, DDAGrabRecorder
 from src.group_window import RecordingGroupWindow, ensure_qapplication
@@ -220,6 +235,7 @@ def test_load_group_config_and_build_from_sources():
     assert grp["group"]["hide_console_on_start"] is True
     assert grp["group"]["smart_recording_start"]["enabled"] is True
     assert grp["group"]["smart_recording_start"]["idle_hours"] == 4
+    assert grp["group"]["low_disk_warn_gb"] == 20
     sources = grp["group"]["sources"]
     assert len(sources) == 3
     assert sources[0]["id"] == "desktop_ddagrab"
@@ -694,6 +710,39 @@ def test_tray_exit_skips_prompt_when_recording_already_stopped(tmp_path: Path):
         mgr.shutdown()
 
 
+def test_low_disk_warning_does_not_stop_recording(tmp_path: Path):
+    notices: List[str] = []
+    group_cfg = _make_two_source_group_dict(tmp_path)
+
+    def _factory(spec: Mapping[str, Any]) -> ManagedRecordingSource:
+        sid = str(spec["id"])
+        backend = "ddagrab" if sid == "desktop" else "dshow_av"
+        return _FakeManagedSource(
+            source_id=sid,
+            label=str(spec["label"]),
+            backend=backend,
+            config=dict(spec["resolved_config"]),
+            output_dir=tmp_path / sid,
+        )
+
+    mgr = RecordingGroupManager(
+        group_cfg,
+        lock_namespace=_unique_ns(),
+        source_factory=_factory,
+        poll_console=False,
+        disk_usage=lambda _p: (100 * 1024 ** 3, 90 * 1024 ** 3, 10 * 1024 ** 3),
+        low_disk_notifier=notices.append,
+    )
+    assert mgr.start(resolve_dshow_locks=False) is True
+    try:
+        assert notices
+        assert "Recording will continue" in notices[0]
+        assert all(src.is_recording() for src in mgr.sources)
+        assert mgr.low_disk_warning_text
+    finally:
+        mgr.shutdown()
+
+
 def test_session_end_skips_tray_exit_prompt_and_requests_shutdown(tmp_path: Path):
     prompt_calls: List[str] = []
     mgr = _start_prompt_test_manager(tmp_path, "stop", prompt_calls)
@@ -703,7 +752,8 @@ def test_session_end_skips_tray_exit_prompt_and_requests_shutdown(tmp_path: Path
         assert mgr.shutdown_requested is True
         mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.EXIT))
         assert prompt_calls == []
-        assert mgr.get_source("desktop").is_recording() is True
+        assert mgr.get_source("desktop").is_recording() is False
+        assert mgr.get_source("debut").is_recording() is False
     finally:
         mgr.shutdown()
         assert mgr.get_source("desktop").is_recording() is False

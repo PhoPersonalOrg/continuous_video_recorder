@@ -61,7 +61,6 @@ def setup_signal_handlers(shutdown_callback: Callable[[], None]) -> None:
     def signal_handler(signum, frame):
         logging.getLogger("continuous_video_recorder").info(f"Received signal {signum}, shutting down...")
         shutdown_callback()
-        sys.exit(0)
     
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
