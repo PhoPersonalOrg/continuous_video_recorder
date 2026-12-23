@@ -592,6 +592,7 @@ class GroupTrayActionKind(str, Enum):
     HIDE_CONSOLE = "hide_console"
     SPLIT_ALL = "split_all"
     OPEN_ALL_FOLDERS = "open_all_folders"
+    STOP_ALL = "stop_all"
     SPLIT_SOURCE = "split_source"
     OPEN_SOURCE_FOLDER = "open_source_folder"
     START_SOURCE = "start_source"
@@ -779,6 +780,11 @@ class GroupTrayController:
         top_items.extend(
             [
                 pystray.Menu.SEPARATOR,
+                item(
+                    "Stop All Recordings",
+                    self._on_stop_all,
+                    enabled=lambda _m: any(s.is_recording() for s in self._sources),
+                ),
                 item("Exit Application", self._on_exit),
             ]
         )
@@ -953,6 +959,9 @@ class GroupTrayController:
 
     def _on_open_all_folders(self, icon=None, menu_item=None) -> None:  # noqa: ANN001
         self.enqueue(GroupTrayAction(kind=GroupTrayActionKind.OPEN_ALL_FOLDERS))
+
+    def _on_stop_all(self, icon=None, menu_item=None) -> None:  # noqa: ANN001
+        self.enqueue(GroupTrayAction(kind=GroupTrayActionKind.STOP_ALL))
 
     def _on_exit(self, icon=None, menu_item=None) -> None:  # noqa: ANN001
         self.enqueue(GroupTrayAction(kind=GroupTrayActionKind.EXIT))

@@ -315,11 +315,19 @@ def test_group_tray_controller_badge_tooltip_and_actions():
 
     ctrl._on_split_all()
     ctrl._make_source_cb(GroupTrayActionKind.SPLIT_SOURCE, "a")()
+    ctrl._on_stop_all()
     drained = ctrl.drain_actions()
     assert drained == [
         GroupTrayAction(kind=GroupTrayActionKind.SPLIT_ALL),
         GroupTrayAction(kind=GroupTrayActionKind.SPLIT_SOURCE, source_id="a"),
+        GroupTrayAction(kind=GroupTrayActionKind.STOP_ALL),
     ]
+
+    menu = ctrl._build_menu()
+    labels = [str(getattr(entry, "text", entry)) for entry in menu.items]
+    stop_idx = labels.index("Stop All Recordings")
+    exit_idx = labels.index("Exit Application")
+    assert stop_idx == exit_idx - 1
 
 
 def _make_two_source_group_dict(tmp_path: Path) -> Dict[str, Any]:
@@ -407,6 +415,18 @@ def test_recording_group_manager_lifecycle_and_lock_retention_on_stop_source(tmp
         # Restart individual source cleanly
         assert mgr.start_source("debut") is True
         assert mgr.get_source("debut").is_recording() is True
+
+        # Stop all recordings without exiting: sources halt, singleton locks stay held.
+        mgr.handle_tray_action(GroupTrayAction(kind=GroupTrayActionKind.STOP_ALL))
+        assert mgr.get_source("desktop").is_recording() is False
+        assert mgr.get_source("debut").is_recording() is False
+        assert mgr.shutdown_requested is False
+        with pytest.raises(SourceAlreadyLockedError):
+            acquire_sources_all_or_nothing(
+                ["ddagrab:monitor_0", "camera:hd_pro_webcam_c920"],
+                program="standalone-after-stop-all",
+                namespace=ns,
+            )
     finally:
         mgr.shutdown()
 

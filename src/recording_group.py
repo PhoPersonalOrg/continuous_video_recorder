@@ -1425,6 +1425,34 @@ class RecordingGroupManager:
             self.tray.refresh_now()
         return True
 
+    def stop_all(self) -> None:
+        """Stop every source in parallel while keeping singleton locks and the process alive."""
+
+        def _stop_one(src: ManagedRecordingSource) -> None:
+            try:
+                src.stop()
+            except Exception:
+                self.logger.exception("Failed to stop source '%s'", src.label)
+
+        stop_threads: List[threading.Thread] = []
+        for src in self._sources_list:
+            t = threading.Thread(
+                target=_stop_one,
+                args=(src,),
+                name=f"group-stop-all-{src.source_id}",
+                daemon=True,
+            )
+            stop_threads.append(t)
+            t.start()
+        ## END for src in self._sources_list....
+
+        for t in stop_threads:
+            t.join(timeout=25.0)
+        ## END for t in stop_threads....
+
+        if self.tray is not None:
+            self.tray.refresh_now()
+
     def toggle_source_preview(self, source_id: str) -> bool:
         src = self._sources_by_id.get(source_id)
         if src is None or not src.supports_preview():
@@ -1509,6 +1537,8 @@ class RecordingGroupManager:
             self.hide_console()
         elif kind == GroupTrayActionKind.SPLIT_ALL:
             _exec(self.split_all)
+        elif kind == GroupTrayActionKind.STOP_ALL:
+            _exec(self.stop_all)
         elif kind == GroupTrayActionKind.OPEN_ALL_FOLDERS:
             self.open_all_folders()
         elif kind == GroupTrayActionKind.SPLIT_SOURCE and sid:
